@@ -23,9 +23,11 @@ class Settings(BaseSettings):
     nancy_market_data_alpaca_feed: Literal["iex", "sip", "delayed_sip"] = "iex"
     nancy_market_data_cache_seconds: float = 10.0
     nancy_live_stream_enabled: bool = True
+    nancy_live_news_stream_enabled: bool = True
     nancy_parallel_scan_concurrency: int = Field(default=12, ge=1, le=64)
     nancy_parallel_scan_failure_ratio_halt: float = Field(default=0.50, ge=0.10, le=1.0)
     nancy_simultaneous_event_window_ms: int = Field(default=250, ge=0, le=5000)
+    nancy_spike_trade_window_seconds: float = Field(default=5.0, ge=0.25, le=60.0)
     nancy_spike_price_move_pct: float = Field(default=0.0125, ge=0.001, le=0.20)
     nancy_spike_relative_volume: float = Field(default=1.75, ge=1.0, le=20.0)
     nancy_replay_historical_source: Literal["demo", "alpaca"] = "demo"
