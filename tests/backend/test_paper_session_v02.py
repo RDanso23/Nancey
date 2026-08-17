@@ -166,6 +166,53 @@ async def test_profit_pyramiding_adds_only_to_confirmed_winner():
 
 
 @pytest.mark.asyncio
+async def test_partial_exit_keeps_residual_position_managed():
+    managed = ManagedPosition(
+        journal_id="journal",
+        symbol="MSFT",
+        qty=3,
+        entry_price=100,
+        current_price=105,
+        stop_price=96,
+        initial_stop_price=96,
+        target_price=108,
+        trailing_stop_price=96,
+        high_water_mark=105,
+        low_water_mark=100,
+        setup_type="momentum",
+    )
+    repository = FakeRepository([managed])
+    engine = build_engine(repository)
+    engine.status.session_id = "session"
+    engine.positions[managed.symbol] = managed
+    engine.broker.account.cash = 1700
+    engine.broker.positions[managed.symbol] = Position(
+        symbol="MSFT",
+        qty=3,
+        avg_entry_price=100,
+        market_price=105,
+    )
+    engine.broker.set_quote(
+        Quote(
+            symbol="MSFT",
+            bid=105,
+            ask=105.2,
+            last=105.1,
+            volume=1000,
+            avg_volume=1000,
+        )
+    )
+
+    decision = await engine._exit_position(managed, "target")
+
+    assert decision.action == "partial_exit"
+    assert decision.qty == 1
+    assert managed.qty == 2
+    assert engine.positions[managed.symbol].qty == 2
+    assert engine.broker.positions[managed.symbol].qty == 2
+
+
+@pytest.mark.asyncio
 async def test_restart_reconciliation_restores_open_positions_with_broker_snapshot():
     managed = ManagedPosition(
         journal_id="journal",
