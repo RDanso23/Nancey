@@ -24,7 +24,9 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
       - name: Apply signal and risk integrity fixes
-        run: python scripts/apply_signal_risk_integrity.py
+        run: |
+          python scripts/prepare_signal_risk_anchor.py
+          python scripts/apply_signal_risk_integrity.py
       - name: Install backend
         working-directory: backend
         run: python -m pip install -e '.[dev]'
