@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     nancy_profit_quality_min_confirmations: int = 2
     nancy_profit_quality_min_execution_score: int = 72
     nancy_profit_quality_max_risk_meter: int = 45
+    nancy_profit_quality_min_signal_consensus: float = 0.67
 
     nancy_max_simultaneous_positions: int = 3
     nancy_max_portfolio_exposure_pct: float = 0.90
