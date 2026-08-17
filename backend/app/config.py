@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     nancy_min_independent_confirmation_clusters: int = 2
     nancy_symbol_reentry_cooldown_minutes: int = 60
     nancy_max_simultaneous_positions: int = 3
+    nancy_normal_risk_per_trade_pct: float = 0.015
+    nancy_turbo_risk_per_trade_pct: float = 0.025
+    nancy_high_conviction_risk_per_trade_pct: float = 0.05
+    nancy_max_open_risk_pct: float = 0.06
     nancy_max_portfolio_exposure_pct: float = 0.90
     nancy_max_position_concentration_pct: float = 0.38
     nancy_max_high_conviction_exposure_pct: float = 0.75
