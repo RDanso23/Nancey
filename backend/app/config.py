@@ -74,6 +74,37 @@ class Settings(BaseSettings):
     nancy_alpha_sec_enabled: bool = True
     nancy_alpha_sec_poll_seconds: float = 120.0
     nancy_alpha_learning_history_limit: int = 5000
+    nancy_alpha_relative_strength_min_5m: float = 0.0
+    nancy_alpha_relative_strength_min_15m: float = 0.001
+    nancy_alpha_benchmark_headwind_15m: float = -0.002
+    nancy_alpha_headwind_relative_strength_15m: float = 0.003
+    nancy_alpha_reentry_cooldown_minutes: float = 30.0
+
+    # Alpha calibration: conservative cold-start EV + fast past-only negative learning.
+    nancy_alpha_calibration_enabled: bool = True
+    nancy_alpha_calibrated_base_win_probability: float = 0.34
+    nancy_alpha_calibrated_min_win_probability: float = 0.435
+    nancy_alpha_calibrated_min_expected_value_r: float = 0.10
+    nancy_alpha_calibrated_effective_reward_r: float = 1.65
+    nancy_alpha_calibrated_learning_prior_strength: float = 6.0
+    nancy_alpha_cold_start_min_score: int = 84
+    nancy_alpha_cold_start_min_relative_strength_5m: float = 0.0005
+    nancy_alpha_cold_start_min_relative_strength_15m: float = 0.0025
+    nancy_alpha_negative_setup_min_samples: int = 3
+    nancy_alpha_negative_setup_expectancy_r: float = -0.08
+    nancy_alpha_negative_setup_max_profit_factor: float = 0.75
+    nancy_alpha_negative_strategy_min_samples: int = 4
+    nancy_alpha_negative_strategy_expectancy_r: float = -0.08
+    nancy_alpha_negative_strategy_max_profit_factor: float = 0.65
+    nancy_alpha_persistent_strategy_min_samples: int = 6
+    nancy_alpha_persistent_strategy_max_profit_factor: float = 0.90
+    nancy_alpha_negative_learning_override_score: int = 90
+    nancy_alpha_negative_learning_override_expected_r: float = 0.20
+    nancy_alpha_late_day_probability_penalty: float = 0.025
+    nancy_alpha_low_volatility_atr_pct: float = 0.0025
+    nancy_alpha_low_volatility_probability_penalty: float = 0.02
+    nancy_alpha_broad_selloff_probability_penalty: float = 0.025
+
     # SEC automated access requires a declared operator User-Agent. Blank disables SEC polling.
     nancy_sec_user_agent: str = ""
 
