@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import Counter
+
 from app.config import Settings
 from app.domain.enums import MarketDataMode, ReplaySessionState, ReplaySpeed
 from app.domain.execution import ExecutionIntelligenceEngine
@@ -16,11 +18,11 @@ from app.domain.schemas import (
 from app.domain.validation import BlindValidationEngine
 from app.persistence.journal import JournalRepository
 from app.services.alpha_brain import AlphaIntelligenceBrain
-from app.services.alpha_traders import AlphaReplayTrader
+from app.services.alpha_calibration import CalibratedAlphaReplayTrader
 from app.services.replay_session import ReplayPracticeTrader
 
 
-class SequentialAlphaReplayTrader(AlphaReplayTrader):
+class SequentialAlphaReplayTrader(CalibratedAlphaReplayTrader):
     """Replay trader that keeps only knowledge learned from earlier simulated sessions."""
 
     async def start(self, config: ReplayPracticeConfig):
@@ -31,7 +33,7 @@ class SequentialAlphaReplayTrader(AlphaReplayTrader):
 
 
 class AlphaBlindValidationEngine(BlindValidationEngine):
-    """Blind historical validation that exercises Nancy's Alpha trading path."""
+    """Blind historical validation that exercises Nancy's calibrated Alpha trading path."""
 
     def __init__(self, settings: Settings, repository: JournalRepository) -> None:
         super().__init__(settings, repository)
@@ -44,7 +46,7 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         data_provider = (
             "full_market_historical_unavailable"
             if request.data_mode == MarketDataMode.FULL_MARKET
-            else "alpha_historical_replay"
+            else "alpha_calibrated_historical_replay"
         )
         config = self.config_freezer.freeze(
             starting_balance=request.starting_balance,
@@ -64,6 +66,9 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         quality_reports: list[DataQualityReport] = []
         regime_by_date: dict[str, str] = {}
         simulated_start = simulated_end = None
+        calibration_assessments = 0
+        calibration_passes = 0
+        calibration_rejections: Counter[str] = Counter()
 
         # A new brain is created once per chronological run. It is never preloaded with
         # future replay results; completed trades are learned only after they close.
@@ -101,6 +106,13 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
                 )
                 await trader.emergency_halt()
 
+            calibration_status = getattr(trader.scanner, "calibration_status", None)
+            if callable(calibration_status):
+                calibration = calibration_status()
+                calibration_assessments += int(calibration.get("assessments", 0))
+                calibration_passes += int(calibration.get("passes", 0))
+                calibration_rejections.update(calibration.get("rejections_by_reason", {}))
+
             final_status = await trader.get_status()
             simulated_end = final_status.simulated_clock or simulated_end
             journal = await trader.journal(limit=10_000)
@@ -136,8 +148,9 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
 
         combined_quality = self.data_quality.combine(quality_reports)
         combined_quality.notes.append(
-            "Alpha historical replay uses sequential past-only setup learning; "
-            "real-time news/SEC event latency is not reproduced by bar-only replay."
+            "Alpha historical replay uses sequential past-only setup learning and a frozen "
+            "conservative EV calibration; real-time news/SEC event latency is not reproduced "
+            "by bar-only replay."
         )
         if request.data_mode == MarketDataMode.FULL_MARKET:
             combined_quality.notes.append(
@@ -176,6 +189,16 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
             anti_cherry,
         )
         self.last_alpha_status = alpha.status()
+        self.last_alpha_status["calibration"] = {
+            "model_version": "alpha-calibrated-v2",
+            "assessments": calibration_assessments,
+            "passes": calibration_passes,
+            "rejections": sum(calibration_rejections.values()),
+            "rejections_by_reason": dict(calibration_rejections),
+            "effective_reward_r": self.settings.nancy_alpha_calibrated_effective_reward_r,
+            "min_win_probability": self.settings.nancy_alpha_calibrated_min_win_probability,
+            "min_expected_value_r": self.settings.nancy_alpha_calibrated_min_expected_value_r,
+        }
         result = ValidationRunResult(
             run_id=__import__("uuid").uuid4().hex,
             run_number=run_number,
