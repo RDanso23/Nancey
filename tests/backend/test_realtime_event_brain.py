@@ -6,15 +6,15 @@ import pytest
 
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
-from app.domain.enums import PaperSessionState
-from app.services.realtime_event_brain import RealtimeEventBrain
-from app.services.scanner import MarketScanner, build_default_scanner
 from app.domain.chart import ChartIntelligenceEngine
 from app.domain.composite import CompositeOpportunityEngine
+from app.domain.enums import PaperSessionState
 from app.domain.provenance import InformationProvenanceEngine
 from app.domain.scoring import OpportunityScorer
 from app.domain.strategies import StrategyRegistry
 from app.domain.trend import TrendIntelligenceEngine
+from app.services.realtime_event_brain import RealtimeEventBrain
+from app.services.scanner import MarketScanner, build_default_scanner
 
 
 class FakePaperSession:
