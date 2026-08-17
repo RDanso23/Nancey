@@ -6,7 +6,7 @@ from app.config import Settings
 from app.domain.bar_utils import resample_bars
 from app.domain.chart import ChartIntelligenceEngine
 from app.domain.composite import CompositeOpportunityEngine
-from app.domain.enums import InformationStatus
+from app.domain.enums import InformationStatus, SignalDirection
 from app.domain.provenance import InformationProvenanceEngine
 from app.domain.schemas import (
     AccountSnapshot,
@@ -22,14 +22,21 @@ from app.domain.trend import TrendIntelligenceEngine
 from app.services.market_clock import MarketClock
 
 # Compatibility/public classification retained for diagnostics and older integrations. These
-# strategies are no longer blanket-dropped by the scanner: their own rules now require verified
-# point-in-time evidence, so missing evidence still keeps them from producing tradable signals.
+# strategies are no longer blanket-dropped by the scanner: their own evidence requirements and
+# scanner execution gates determine whether they can reach the portfolio decision layer.
 DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER = {
     "earnings-momentum",
     "catalyst-momentum",
     "news-momentum",
     "bullish-options-momentum",
     "bearish-options-momentum",
+}
+
+OPTION_DIRECTIONS = {
+    SignalDirection.LONG_CALL,
+    SignalDirection.LONG_PUT,
+    SignalDirection.DEBIT_CALL_SPREAD,
+    SignalDirection.DEBIT_PUT_SPREAD,
 }
 
 
@@ -72,7 +79,7 @@ class MarketScanner:
         chart_engine: ChartIntelligenceEngine,
         scorer: OpportunityScorer,
         composite_engine: CompositeOpportunityEngine,
-        evidence_engine: PublicEvidenceEngine,
+        evidence_engine: PublicEvidenceEngine | None = None,
         market_clock: MarketClock | None = None,
         parallel_scan_concurrency: int = 12,
         failure_ratio_halt: float = 0.50,
@@ -83,7 +90,10 @@ class MarketScanner:
         self.chart_engine = chart_engine
         self.scorer = scorer
         self.composite_engine = composite_engine
-        self.evidence_engine = evidence_engine
+        resolved_settings = getattr(market_data, "settings", None) or Settings()
+        self.evidence_engine = evidence_engine or PublicEvidenceEngine(
+            resolved_settings, market_data
+        )
         self.market_clock = market_clock
         self.parallel_scan_concurrency = max(1, parallel_scan_concurrency)
         self.failure_ratio_halt = max(0.10, min(1.0, failure_ratio_halt))
@@ -213,10 +223,21 @@ class MarketScanner:
                 news_score=evidence.news_score if evidence.news_verified else 0,
                 earnings_score=evidence.earnings_score if evidence.news_verified else 0,
                 options_score=evidence.option_snapshot.score,
+                # Option research can inform diagnostics, but no option signal reaches the
+                # trading layer until an actual executable option quote is available.
                 options_execution_available=False,
                 option_contract_symbol=evidence.option_snapshot.contract_symbol,
             )
             signals = self.strategies.generate_signals(context)
+            signals = [
+                signal
+                for signal in signals
+                if signal.direction not in OPTION_DIRECTIONS
+                or (
+                    context.options_execution_available
+                    and bool(context.option_contract_symbol)
+                )
+            ]
             evidence_timestamp = max(
                 (item.timestamp for item in evidence.items if item.timestamp <= evidence.as_of),
                 default=None,
