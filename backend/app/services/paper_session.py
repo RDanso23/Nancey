@@ -656,7 +656,6 @@ class AutonomousPaperTrader:
                 "partial_exit",
                 f"Exit {reason} partially filled; residual position remains open",
                 order,
-                realized_pnl=realized,
             )
             return PositionManagementDecision(
                 symbol=managed.symbol,
