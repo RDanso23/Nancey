@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
+from hmac import compare_digest
 
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.responses import JSONResponse
 
 from app.api.routes import router
 from app.config import get_settings
@@ -31,6 +33,30 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def protect_mutation_api(request: Request, call_next):
+    settings = get_settings()
+    mutating = request.method.upper() not in {"GET", "HEAD", "OPTIONS"}
+    if mutating and request.url.path.startswith("/api/") and settings.mutation_auth_required:
+        if not settings.mutation_token_configured:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": (
+                        "Mutation API is locked: NANCY_API_MUTATION_TOKEN must be configured "
+                        "outside development/test."
+                    )
+                },
+            )
+        supplied = request.headers.get("X-Nancy-Token") or ""
+        assert settings.nancy_api_mutation_token is not None
+        expected = settings.nancy_api_mutation_token.get_secret_value().strip()
+        if not supplied or not compare_digest(supplied, expected):
+            return JSONResponse(status_code=401, content={"detail": "Invalid operator token"})
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,

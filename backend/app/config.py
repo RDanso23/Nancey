@@ -15,10 +15,12 @@ class Settings(BaseSettings):
 
     nancy_env: str = "development"
     nancy_secret_key: SecretStr = Field(default=SecretStr("change-me-before-live"))
+    nancy_api_mutation_token: SecretStr | None = None
     nancy_database_url: str = "sqlite+aiosqlite:///./nancy.db"
     nancy_redis_url: str = "redis://localhost:6379/0"
     nancy_trading_mode: Literal["paper", "live"] = "paper"
     nancy_market_data_mode: Literal["basic", "full_market"] = "basic"
+    nancy_paper_market_data_source: Literal["demo", "alpaca"] = "demo"
     nancy_replay_historical_source: Literal["demo", "alpaca"] = "demo"
     nancy_replay_alpaca_feed: Literal["iex", "sip"] = "iex"
     nancy_replay_modeled_spread_bps: float = 10.0
@@ -26,6 +28,8 @@ class Settings(BaseSettings):
     nancy_turbo_enabled: bool = True
     nancy_high_conviction_enabled: bool = True
     nancy_max_trades_per_day: int = 4
+    nancy_exceptional_max_trades_per_day: int = 8
+    nancy_exceptional_trade_min_expected_reward: float = 500.0
     nancy_max_simultaneous_positions: int = 3
     nancy_max_portfolio_exposure_pct: float = 0.90
     nancy_max_position_concentration_pct: float = 0.38
@@ -57,6 +61,7 @@ class Settings(BaseSettings):
     nancy_signal_family_cap_relative_strength: float = 12.0
     nancy_signal_family_cap_vwap: float = 10.0
     nancy_ai_daily_spend_limit_usd: float = 10.0
+    nancy_openai_model: str = "gpt-5.6"
 
     alpaca_paper_api_key: SecretStr | None = None
     alpaca_paper_secret_key: SecretStr | None = None
@@ -69,13 +74,33 @@ class Settings(BaseSettings):
 
     openai_api_key: SecretStr | None = None
 
+    @staticmethod
+    def _secret_is_set(secret: SecretStr | None) -> bool:
+        return bool(secret and secret.get_secret_value().strip())
+
     @property
     def is_live_configured(self) -> bool:
-        return bool(self.alpaca_live_api_key and self.alpaca_live_secret_key)
+        return self._secret_is_set(self.alpaca_live_api_key) and self._secret_is_set(
+            self.alpaca_live_secret_key
+        )
 
     @property
     def is_paper_configured(self) -> bool:
-        return bool(self.alpaca_paper_api_key and self.alpaca_paper_secret_key)
+        return self._secret_is_set(self.alpaca_paper_api_key) and self._secret_is_set(
+            self.alpaca_paper_secret_key
+        )
+
+    @property
+    def is_openai_configured(self) -> bool:
+        return self._secret_is_set(self.openai_api_key)
+
+    @property
+    def mutation_token_configured(self) -> bool:
+        return self._secret_is_set(self.nancy_api_mutation_token)
+
+    @property
+    def mutation_auth_required(self) -> bool:
+        return self.nancy_env.lower() not in {"development", "test"} or self.mutation_token_configured
 
     @property
     def freshness_thresholds_seconds(self) -> dict[str, float]:

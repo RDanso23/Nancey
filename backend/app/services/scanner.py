@@ -2,7 +2,7 @@ from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
 from app.domain.chart import ChartIntelligenceEngine
 from app.domain.composite import CompositeOpportunityEngine
-from app.domain.enums import InformationStatus
+from app.domain.enums import InformationStatus, SignalDirection
 from app.domain.provenance import InformationProvenanceEngine
 from app.domain.schemas import (
     AccountSnapshot,
@@ -16,6 +16,13 @@ from app.domain.scoring import OpportunityScorer
 from app.domain.strategies import StrategyContext, StrategyRegistry
 from app.domain.trend import TrendIntelligenceEngine
 from app.services.market_clock import MarketClock
+
+OPTION_DIRECTIONS = {
+    SignalDirection.LONG_CALL,
+    SignalDirection.LONG_PUT,
+    SignalDirection.DEBIT_CALL_SPREAD,
+    SignalDirection.DEBIT_PUT_SPREAD,
+}
 
 
 class MarketScanner:
@@ -77,9 +84,12 @@ class MarketScanner:
         limit: int = 30,
     ) -> tuple[list[Opportunity], int]:
         del account, positions
+        capability = await self.market_data.capability()
+        options_available = capability.real_time_options
         symbols = (await self.market_data.list_tradable_symbols())[:limit]
         opportunities: list[Opportunity] = []
         symbols_scanned = 0
+        source = self._provenance_source()
         for symbol in symbols:
             symbols_scanned += 1
             quote = await self.market_data.get_quote(symbol)
@@ -97,11 +107,19 @@ class MarketScanner:
             trend = self.trend_engine.score(symbol, bars_by_timeframe)
             chart = self.chart_engine.analyze(symbol, bars)
             context = StrategyContext(quote=quote, bars=bars, trend=trend, chart=chart)
-            signals = self.strategies.generate_signals(context)
+            signals = [
+                signal
+                for signal in self.strategies.generate_signals(context)
+                if options_available or signal.direction not in OPTION_DIRECTIONS
+            ]
             provenance = InformationProvenance(
-                source="market_data:alpaca_or_demo",
+                source=source,
                 public_status=InformationStatus.PUBLIC,
-                verification_status="verified_public_market_data",
+                verification_status=(
+                    "synthetic_demo_market_data"
+                    if "demo" in source
+                    else "verified_public_market_data"
+                ),
                 reliability=0.65,
             )
             for signal in signals:
@@ -117,6 +135,12 @@ class MarketScanner:
                     )
                 )
         return sorted(opportunities, key=lambda item: item.score, reverse=True), symbols_scanned
+
+    def _provenance_source(self) -> str:
+        historical_source = getattr(self.market_data, "historical_data_source", None)
+        if historical_source:
+            return f"market_data:{historical_source}"
+        return str(getattr(self.market_data, "provenance_source", "market_data:unknown"))
 
 
 def build_default_scanner(market_data: MarketDataProvider, settings: Settings | None = None) -> MarketScanner:

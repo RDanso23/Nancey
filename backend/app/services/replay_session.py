@@ -100,27 +100,54 @@ class ReplayPracticeTrader:
             starting_clock=latest.simulated_clock,
         )
         assert self.broker is not None
+        restored_positions = await self.repository.replay_open_positions(latest.session_id)
         if latest.broker_state:
             self.broker.restore_state(latest.broker_state)
-        for managed in await self.repository.replay_open_positions(latest.session_id):
-            self.positions[managed.symbol] = managed
-            self.broker.positions[managed.symbol] = Position(
-                symbol=managed.symbol,
-                qty=managed.qty,
-                avg_entry_price=managed.entry_price,
-                market_price=managed.current_price,
-                unrealized_pnl=(managed.current_price - managed.entry_price) * managed.qty,
-                sector=sector_for_symbol(managed.symbol),
-                stop_price=managed.stop_price,
-                target_price=managed.target_price,
-                trailing_stop_price=managed.trailing_stop_price,
-                high_water_mark=managed.high_water_mark,
-                low_water_mark=managed.low_water_mark,
-                current_management_action=managed.last_action,
-                high_conviction=managed.high_conviction,
-                setup_type=managed.setup_type,
-                journal_id=managed.journal_id,
+        elif restored_positions:
+            self.status.state = ReplaySessionState.HALTED
+            self.status.risk_events.append(
+                "Replay startup reconciliation failed: open positions exist without broker state"
             )
+            self.status.last_action = "halted_reconciliation_failure"
+            await self._save_status()
+            return
+
+        restored_symbols = {managed.symbol for managed in restored_positions}
+        if latest.broker_state and restored_symbols != set(self.broker.positions):
+            self.status.state = ReplaySessionState.HALTED
+            self.status.risk_events.append(
+                "Replay startup reconciliation failed: broker and managed-position symbols differ"
+            )
+            self.status.last_action = "halted_reconciliation_failure"
+            await self._save_status()
+            return
+
+        for managed in restored_positions:
+            broker_position = self.broker.positions.get(managed.symbol)
+            if (
+                managed.qty <= 0
+                or managed.entry_price <= 0
+                or broker_position is None
+                or abs(broker_position.qty - managed.qty) > 1e-6
+            ):
+                self.status.state = ReplaySessionState.HALTED
+                self.status.risk_events.append(
+                    f"Replay startup reconciliation failed: invalid or mismatched {managed.symbol} position"
+                )
+                self.status.last_action = "halted_reconciliation_failure"
+                await self._save_status()
+                return
+            self.positions[managed.symbol] = managed
+            broker_position.sector = sector_for_symbol(managed.symbol)
+            broker_position.stop_price = managed.stop_price
+            broker_position.target_price = managed.target_price
+            broker_position.trailing_stop_price = managed.trailing_stop_price
+            broker_position.high_water_mark = managed.high_water_mark
+            broker_position.low_water_mark = managed.low_water_mark
+            broker_position.current_management_action = managed.last_action
+            broker_position.high_conviction = managed.high_conviction
+            broker_position.setup_type = managed.setup_type
+            broker_position.journal_id = managed.journal_id
         if latest.state == ReplaySessionState.RUNNING:
             self.status.state = ReplaySessionState.PAUSED
             self.status.last_action = "recovered_paused_after_restart"
@@ -255,13 +282,19 @@ class ReplayPracticeTrader:
             self.status.risk_events,
         )
         self.status.drawdown_mode = self.risk.drawdown_mode(account)
-        if risk_snapshot.score >= 90 or "Daily hard-loss threshold reached" in risk_snapshot.blockers:
+        hard_blockers = {
+            "Daily hard-loss threshold reached",
+            "Weekly hard drawdown reached",
+            "Monthly hard drawdown reached",
+        }
+        if risk_snapshot.score >= 90 or hard_blockers.intersection(risk_snapshot.blockers):
             for blocker in risk_snapshot.blockers:
                 if blocker not in self.status.risk_events:
                     self.status.risk_events.append(blocker)
-            if "Daily hard-loss threshold reached" in risk_snapshot.blockers:
+            triggered = next((item for item in hard_blockers if item in risk_snapshot.blockers), None)
+            if triggered:
                 await self.emergency_halt()
-                return {"action": "halted", "reason": "Daily hard-loss threshold reached"}
+                return {"action": "halted", "reason": triggered}
 
         entries: list[dict[str, object]] = []
         if self.status.state == ReplaySessionState.RUNNING and self.status.market_session.orders_allowed:
@@ -465,14 +498,14 @@ class ReplayPracticeTrader:
             await self._save_status()
 
     async def _scan_and_enter(self, account: AccountSnapshot) -> list[dict[str, object]]:
-        if self.status.trades_today >= self.settings.nancy_max_trades_per_day:
+        if self.status.trades_today >= self.settings.nancy_exceptional_max_trades_per_day:
             return []
         assert self.broker is not None
         open_symbols = set(self.positions)
         opportunities = (await self.scan_snapshot(limit=30)).opportunities
         results: list[dict[str, object]] = []
         for opportunity in opportunities:
-            if self.status.trades_today >= self.settings.nancy_max_trades_per_day:
+            if self.status.trades_today >= self.settings.nancy_exceptional_max_trades_per_day:
                 break
             if opportunity.symbol in open_symbols:
                 await self._journal_rejection(opportunity, ["Existing replay position already covers symbol"])
@@ -538,7 +571,14 @@ class ReplayPracticeTrader:
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [execution.reason]}
 
         price = execution.limit_price or opportunity.quote.ask
-        qty = max(1, int(approval.max_position_value / max(price, 1)))
+        qty = int(approval.max_position_value / max(price, 1))
+        if qty <= 0:
+            reason = "Approved position cap is below one whole share"
+            journal.decision = JournalDecision.REJECTED
+            journal.rejection_reasons.append(reason)
+            journal.rejection_reason_codes.append(DecisionReasonCode.EXECUTION_REJECTED)
+            await self.repository.append_replay_journal(journal)
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
         self.status.nancy_state = NancyState.ENTERING
         self.status.last_action = "replay_entering"
         order = Order(
@@ -555,6 +595,12 @@ class ReplayPracticeTrader:
         journal.quantity = filled.filled_qty
         journal.position_value = round((filled.filled_qty or 0) * (filled.filled_avg_price or 0), 2)
         if filled.status in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED} and filled.filled_qty > 0:
+            fill_entry = filled.filled_avg_price or price
+            fill_stop = round(fill_entry * (1 - stop_distance_pct), 2)
+            fill_target = round(fill_entry * (1 + stop_distance_pct * 2), 2)
+            journal.stop = fill_stop
+            journal.targets = [fill_target]
+            journal.entry_proposal["filled_entry_price"] = fill_entry
             journal.decision = JournalDecision.ENTERED
             journal.lifecycle = [
                 OpportunityLifecycleState.SCANNED.value,
@@ -573,14 +619,14 @@ class ReplayPracticeTrader:
                 journal_id=journal.id,
                 symbol=opportunity.symbol,
                 qty=filled.filled_qty,
-                entry_price=filled.filled_avg_price or price,
-                current_price=filled.filled_avg_price or price,
-                stop_price=stop_price,
-                initial_stop_price=stop_price,
-                target_price=target_price,
-                trailing_stop_price=stop_price,
-                high_water_mark=filled.filled_avg_price or price,
-                low_water_mark=filled.filled_avg_price or price,
+                entry_price=fill_entry,
+                current_price=fill_entry,
+                stop_price=fill_stop,
+                initial_stop_price=fill_stop,
+                target_price=fill_target,
+                trailing_stop_price=fill_stop,
+                high_water_mark=fill_entry,
+                low_water_mark=fill_entry,
                 setup_type=opportunity.strategy,
                 high_conviction=opportunity.high_conviction_candidate,
                 opened_at=self.status.simulated_clock or utc_now(),
@@ -664,6 +710,16 @@ class ReplayPracticeTrader:
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=qty, order_type=OrderType.MARKET)
         )
+        if order.status not in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED} or order.filled_qty <= 0:
+            managed.last_action = "partial_profit_rejected"
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="partial_profit_rejected",
+                reason=order.rejection_reason or "Replay partial-profit order did not fill",
+                order=order,
+                timestamp=self.status.simulated_clock or utc_now(),
+            )
         realized = ((order.filled_avg_price or managed.current_price) - managed.entry_price) * order.filled_qty
         managed.qty = max(0, managed.qty - order.filled_qty)
         managed.partial_profit_taken = True
@@ -690,10 +746,22 @@ class ReplayPracticeTrader:
     async def _pyramid(self, managed: ManagedPosition, reference_price: float) -> PositionManagementDecision:
         assert self.broker is not None
         account = await self.broker.get_account()
-        risk_snapshot = self.risk.snapshot(account, await self.broker.get_positions(), self.status.trades_today, self.status.risk_events)
-        if risk_snapshot.score >= 50:
-            return PositionManagementDecision(symbol=managed.symbol, action="pyramid_rejected", reason="Risk Meter did not allow replay pyramid")
-        add_value = min(account.buying_power, account.equity * 0.12)
+        broker_positions = await self.broker.get_positions()
+        proposed_value = min(account.buying_power, account.equity * 0.12)
+        approved, add_value, reasons = self.risk.approve_pyramid(
+            account,
+            broker_positions,
+            managed.symbol,
+            proposed_value,
+            self.status.trades_today,
+            self.status.risk_events,
+        )
+        if not approved:
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="pyramid_rejected",
+                reason="; ".join(reasons) or "Risk capacity did not allow replay pyramid",
+            )
         qty = int(add_value / max(reference_price, 1))
         if qty <= 0:
             return PositionManagementDecision(symbol=managed.symbol, action="pyramid_rejected", reason="No buying power")
@@ -720,9 +788,41 @@ class ReplayPracticeTrader:
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=managed.qty, order_type=OrderType.MARKET)
         )
+        if order.status not in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED} or order.filled_qty <= 0:
+            managed.last_action = f"exit_rejected:{reason}"
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="exit_rejected",
+                reason=order.rejection_reason or f"Replay exit {reason} was not filled; position remains open",
+                order=order,
+                timestamp=self.status.simulated_clock or utc_now(),
+            )
         exit_price = order.filled_avg_price or managed.current_price
         realized = (exit_price - managed.entry_price) * order.filled_qty
         managed.current_price = exit_price
+        remaining_qty = max(0.0, managed.qty - order.filled_qty)
+        if remaining_qty > 1e-6:
+            managed.qty = remaining_qty
+            managed.last_action = f"partial_exit:{reason}"
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            await self._append_management_action(
+                managed,
+                "partial_exit",
+                f"Exit {reason} partially filled; residual position remains open",
+                order,
+                realized_pnl=realized,
+            )
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="partial_exit",
+                reason=f"Exit {reason} partially filled; {remaining_qty:.6f} shares remain open",
+                qty=order.filled_qty,
+                order=order,
+                price=exit_price,
+                timestamp=self.status.simulated_clock or utc_now(),
+            )
+        managed.qty = 0.0
         managed.last_action = reason
         journal = await self._load_journal(managed.journal_id)
         if journal:
@@ -977,7 +1077,7 @@ class ReplayPracticeTrader:
     async def _save_status(self) -> None:
         if self.broker:
             account = await self.broker.get_account()
-            self.status.current_equity = account.equity
+            self.status.current_equity = self.broker.exact_equity()
             self.status.realized_pnl = account.realized_pnl
             self.status.unrealized_pnl = account.unrealized_pnl
             self.status.daily_pnl = account.day_pnl

@@ -9,6 +9,7 @@ from app.domain.schemas import (
 )
 
 ROUNDING_TOLERANCE = 0.01
+LEDGER_PRECISION = 8
 
 
 def completed_trade_ledger(journal: list[TradeJournalEntry]) -> list[CompletedTradeLedgerEntry]:
@@ -16,9 +17,9 @@ def completed_trade_ledger(journal: list[TradeJournalEntry]) -> list[CompletedTr
     for entry in sorted(journal, key=lambda item: item.timestamp):
         if entry.decision != JournalDecision.EXITED:
             continue
-        fees = round(_fees(entry), 4)
-        slippage = round(_slippage(entry), 4)
-        net_pnl = round(_fill_based_net_pnl(entry), 4)
+        fees = round(_fees(entry), LEDGER_PRECISION)
+        slippage = round(_slippage(entry), LEDGER_PRECISION)
+        net_pnl = round(_fill_based_net_pnl(entry), LEDGER_PRECISION)
         ledger.append(
             CompletedTradeLedgerEntry(
                 journal_id=entry.id,
@@ -29,7 +30,7 @@ def completed_trade_ledger(journal: list[TradeJournalEntry]) -> list[CompletedTr
                 opened_at=entry.timestamp,
                 closed_at=_closed_at(entry),
                 quantity=entry.quantity,
-                gross_pnl=round(net_pnl + fees, 4),
+                gross_pnl=round(net_pnl + fees, LEDGER_PRECISION),
                 fees=fees,
                 net_pnl=net_pnl,
                 slippage=slippage,

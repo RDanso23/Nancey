@@ -26,85 +26,179 @@ class AlpacaBasicProvider(MarketDataProvider):
     def __init__(self, settings: Settings):
         self.settings = settings
 
-    def _headers(self) -> dict[str, str] | None:
-        if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
+    @property
+    def _demo_enabled(self) -> bool:
+        return self.settings.nancy_paper_market_data_source == "demo"
+
+    @property
+    def _feed(self) -> str:
+        return "iex"
+
+    @property
+    def provenance_source(self) -> str:
+        return "market_data:explicit_demo" if self._demo_enabled else f"market_data:alpaca_{self._feed}"
+
+    def _headers(self, *, required: bool = False) -> dict[str, str] | None:
+        if not self.settings.is_paper_configured:
+            if required:
+                raise RuntimeError(
+                    "Real paper market data requires ALPACA_PAPER_API_KEY and "
+                    "ALPACA_PAPER_SECRET_KEY; demo fallback is disabled."
+                )
             return None
         return {
-            "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value(),
-            "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value(),
+            "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value().strip(),
+            "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value().strip(),
         }
 
     async def capability(self) -> DataCapability:
+        if self._demo_enabled:
+            return DataCapability(
+                mode=MarketDataMode.BASIC,
+                full_consolidated_equities=False,
+                real_time_options=False,
+                full_market_scanner=False,
+                status_label="Demo",
+                message="Explicit demo market-data mode active; no real prices are being claimed.",
+            )
+        configured = self.settings.is_paper_configured
         return DataCapability(
             mode=MarketDataMode.BASIC,
             full_consolidated_equities=False,
             real_time_options=False,
             full_market_scanner=False,
-            status_label="Active",
-            message="Basic data mode active. Whole-market and real-time options visibility are limited.",
+            status_label="Active" if configured else "Inactive",
+            message=(
+                "Real Alpaca IEX paper market data configured; requests fail closed on missing or invalid data."
+                if configured
+                else "Real Alpaca paper market data selected but credentials are not configured."
+            ),
         )
 
     async def list_tradable_symbols(self) -> list[str]:
         return DEFAULT_SYMBOLS
 
     async def get_quote(self, symbol: str) -> Quote:
-        headers = self._headers()
-        if headers:
-            try:
-                async with httpx.AsyncClient(
-                    base_url=self.settings.alpaca_market_data_base_url, timeout=8
-                ) as client:
-                    response = await client.get(f"/v2/stocks/{symbol}/quotes/latest", headers=headers)
-                    response.raise_for_status()
-                    quote = response.json().get("quote", {})
-                    bid = float(quote.get("bp") or 0)
-                    ask = float(quote.get("ap") or 0)
-                    if bid and ask:
-                        return Quote(
-                            symbol=symbol,
-                            bid=bid,
-                            ask=ask,
-                            last=round((bid + ask) / 2, 2),
-                            volume=250_000,
-                            avg_volume=500_000,
-                        )
-            except httpx.HTTPError:
-                pass
-        return self._demo_quote(symbol)
+        if self._demo_enabled:
+            return self._demo_quote(symbol)
+        headers = self._headers(required=True)
+        assert headers is not None
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.settings.alpaca_market_data_base_url,
+                timeout=8,
+            ) as client:
+                response = await client.get(
+                    f"/v2/stocks/{symbol}/snapshot",
+                    params={"feed": self._feed},
+                    headers=headers,
+                )
+                response.raise_for_status()
+                payload = response.json()
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"Real Alpaca paper quote request failed for {symbol}; demo fallback is disabled."
+            ) from exc
 
-    async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
-        headers = self._headers()
-        if headers:
-            try:
-                async with httpx.AsyncClient(
-                    base_url=self.settings.alpaca_market_data_base_url, timeout=8
-                ) as client:
-                    response = await client.get(
-                        f"/v2/stocks/{symbol}/bars",
-                        params={"timeframe": timeframe, "limit": limit, "feed": "iex"},
-                        headers=headers,
-                    )
-                    response.raise_for_status()
-                    payload = response.json().get("bars", [])
-                    if payload:
-                        return [
-                            Bar(
-                                symbol=symbol,
-                                timestamp=datetime.fromisoformat(item["t"]),
-                                open=float(item["o"]),
-                                high=float(item["h"]),
-                                low=float(item["l"]),
-                                close=float(item["c"]),
-                                volume=int(item["v"]),
-                            )
-                            for item in payload
-                        ]
-            except httpx.HTTPError:
-                pass
-        return self._demo_bars(symbol, limit)
+        latest_quote = payload.get("latestQuote") or {}
+        latest_trade = payload.get("latestTrade") or {}
+        minute_bar = payload.get("minuteBar") or {}
+        daily_bar = payload.get("dailyBar") or {}
+        previous_daily_bar = payload.get("prevDailyBar") or {}
+        bid = float(latest_quote.get("bp") or 0)
+        ask = float(latest_quote.get("ap") or 0)
+        last = float(latest_trade.get("p") or minute_bar.get("c") or 0)
+        if not last and bid > 0 and ask > 0:
+            last = (bid + ask) / 2
+        if bid <= 0 or ask <= 0 or last <= 0:
+            raise RuntimeError(
+                f"Real Alpaca paper quote for {symbol} was missing a valid bid/ask/last; "
+                "demo fallback is disabled."
+            )
+        timestamp_value = (
+            latest_quote.get("t") or latest_trade.get("t") or minute_bar.get("t")
+        )
+        timestamp = self._parse_timestamp(timestamp_value)
+        volume = int(daily_bar.get("v") or minute_bar.get("v") or 1)
+        avg_volume = int(previous_daily_bar.get("v") or volume or 1)
+        return Quote(
+            symbol=symbol,
+            bid=bid,
+            ask=ask,
+            last=last,
+            volume=max(1, volume),
+            avg_volume=max(1, avg_volume),
+            timestamp=timestamp,
+        )
+
+    async def get_bars(
+        self,
+        symbol: str,
+        timeframe: str = "1Min",
+        limit: int = 60,
+    ) -> list[Bar]:
+        if self._demo_enabled:
+            return self._demo_bars(symbol, limit)
+        headers = self._headers(required=True)
+        assert headers is not None
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.settings.alpaca_market_data_base_url,
+                timeout=8,
+            ) as client:
+                response = await client.get(
+                    f"/v2/stocks/{symbol}/bars",
+                    params={"timeframe": timeframe, "limit": limit, "feed": self._feed},
+                    headers=headers,
+                )
+                response.raise_for_status()
+                payload = response.json().get("bars", [])
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"Real Alpaca paper bars request failed for {symbol}; demo fallback is disabled."
+            ) from exc
+        if not payload:
+            raise RuntimeError(
+                f"Real Alpaca paper bars returned no data for {symbol}; demo fallback is disabled."
+            )
+        try:
+            return [
+                Bar(
+                    symbol=symbol,
+                    timestamp=self._parse_timestamp(item["t"]),
+                    open=float(item["o"]),
+                    high=float(item["h"]),
+                    low=float(item["l"]),
+                    close=float(item["c"]),
+                    volume=int(item["v"]),
+                )
+                for item in payload
+            ]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError(
+                f"Real Alpaca paper bars contained invalid data for {symbol}; demo fallback is disabled."
+            ) from exc
 
     async def entitlement_test(self) -> DataCapability:
+        if self._demo_enabled:
+            return await self.capability()
+        try:
+            await self.get_quote("SPY")
+        except RuntimeError as exc:
+            return DataCapability(
+                mode=MarketDataMode.BASIC,
+                status_label="Inactive",
+                message=str(exc),
+            )
         return await self.capability()
+
+    def _parse_timestamp(self, value: object) -> datetime:
+        if not value:
+            return datetime.now(tz=UTC)
+        parsed = datetime.fromisoformat(str(value))
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
 
     def _demo_quote(self, symbol: str) -> Quote:
         base = 100 + (sum(ord(c) for c in symbol) % 250)
@@ -147,37 +241,57 @@ class AlpacaBasicProvider(MarketDataProvider):
 
 
 class AlpacaFullMarketProvider(AlpacaBasicProvider):
+    @property
+    def _demo_enabled(self) -> bool:
+        return False
+
+    @property
+    def _feed(self) -> str:
+        return "sip"
+
     async def capability(self) -> DataCapability:
+        configured = self.settings.is_paper_configured
         return DataCapability(
             mode=MarketDataMode.FULL_MARKET,
-            full_consolidated_equities=True,
-            real_time_options=True,
-            full_market_scanner=True,
-            status_label="Configured",
-            message="Full-market mode selected. Entitlements must pass before live use.",
+            full_consolidated_equities=configured,
+            real_time_options=False,
+            full_market_scanner=configured,
+            status_label="Configured" if configured else "Inactive",
+            message=(
+                "Full-market SIP equities selected. Options remain unavailable until actual option-contract support is connected."
+                if configured
+                else "Full-market SIP mode requires Alpaca paper credentials."
+            ),
         )
 
     async def list_tradable_symbols(self) -> list[str]:
-        headers = self._headers()
-        if headers:
-            try:
-                async with httpx.AsyncClient(base_url=self.settings.alpaca_paper_base_url, timeout=15) as client:
-                    response = await client.get(
-                        "/v2/assets",
-                        params={"status": "active", "asset_class": "us_equity"},
-                        headers=headers,
-                    )
-                    response.raise_for_status()
-                    symbols = [
-                        item["symbol"]
-                        for item in response.json()
-                        if item.get("tradable") and item.get("easy_to_borrow", True)
-                    ]
-                    if symbols:
-                        return symbols
-            except httpx.HTTPError:
-                pass
-        return DEFAULT_SYMBOLS
+        headers = self._headers(required=True)
+        assert headers is not None
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.settings.alpaca_paper_base_url,
+                timeout=15,
+            ) as client:
+                response = await client.get(
+                    "/v2/assets",
+                    params={"status": "active", "asset_class": "us_equity"},
+                    headers=headers,
+                )
+                response.raise_for_status()
+                symbols = [
+                    item["symbol"]
+                    for item in response.json()
+                    if item.get("tradable") and item.get("easy_to_borrow", True)
+                ]
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                "Full-market tradable-symbol request failed; demo fallback is disabled."
+            ) from exc
+        if not symbols:
+            raise RuntimeError(
+                "Full-market tradable-symbol request returned no assets; demo fallback is disabled."
+            )
+        return symbols
 
     async def entitlement_test(self) -> DataCapability:
         headers = self._headers()
@@ -185,19 +299,30 @@ class AlpacaFullMarketProvider(AlpacaBasicProvider):
             return DataCapability(
                 mode=MarketDataMode.FULL_MARKET,
                 status_label="Inactive",
-                message="Alpaca credentials are required before entitlement testing.",
+                message="Alpaca credentials are required before SIP entitlement testing.",
             )
         try:
-            async with httpx.AsyncClient(base_url=self.settings.alpaca_market_data_base_url, timeout=10) as client:
-                equities = await client.get("/v2/stocks/SPY/quotes/latest", headers=headers)
-                options = await client.get("/v1beta1/options/snapshots/SPY", headers=headers)
+            async with httpx.AsyncClient(
+                base_url=self.settings.alpaca_market_data_base_url,
+                timeout=10,
+            ) as client:
+                equities = await client.get(
+                    "/v2/stocks/SPY/snapshot",
+                    params={"feed": "sip"},
+                    headers=headers,
+                )
+            equities_ok = equities.status_code < 400
             return DataCapability(
                 mode=MarketDataMode.FULL_MARKET,
-                full_consolidated_equities=equities.status_code < 400,
-                real_time_options=options.status_code < 400,
-                full_market_scanner=equities.status_code < 400,
-                status_label="Active" if equities.status_code < 400 else "Inactive",
-                message="Full-market entitlement test completed.",
+                full_consolidated_equities=equities_ok,
+                real_time_options=False,
+                full_market_scanner=equities_ok,
+                status_label="Active" if equities_ok else "Inactive",
+                message=(
+                    "SIP equities entitlement verified. Options are intentionally unavailable until contract-level support is connected."
+                    if equities_ok
+                    else f"SIP equities entitlement failed with HTTP {equities.status_code}."
+                ),
             )
         except httpx.HTTPError as exc:
             return DataCapability(

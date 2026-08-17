@@ -96,11 +96,10 @@ def test_drawdown_scaling_reduces_trade_size():
     assert caution_approval.max_position_value < normal_approval.max_position_value
 
 
-def test_high_conviction_gets_larger_bounded_capacity_than_normal():
+def test_high_conviction_without_confirmation_evidence_fails_closed():
     manager = RiskManager(Settings())
     account = AccountSnapshot(equity=2000, buying_power=2000, cash=2000)
 
-    normal = manager.approve_trade(account, [], make_opportunity(), 0.04)
     high = manager.approve_trade(
         account,
         [],
@@ -108,9 +107,8 @@ def test_high_conviction_gets_larger_bounded_capacity_than_normal():
         0.04,
     )
 
-    assert high.approved
-    assert high.max_position_value > normal.max_position_value
-    assert high.max_position_value <= account.equity * Settings().nancy_max_high_conviction_exposure_pct
+    assert not high.approved
+    assert "High-Conviction evidence requirements failed" in high.reasons
 
 
 def test_high_conviction_rejects_materially_weaker_evidence():

@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from app.adapters.broker.base import BrokerAdapter
 from app.domain.enums import OrderSide, OrderStatus, OrderType, TradingMode
@@ -34,6 +35,13 @@ class PaperBroker(BrokerAdapter):
         self.slippage_bps = slippage_bps
         self.stale_after_seconds = stale_after_seconds
         self.max_fill_participation = max_fill_participation
+        now = self.now_provider()
+        self.period_keys = self._period_keys(now)
+        self.period_baselines = {
+            "day": starting_equity,
+            "week": starting_equity,
+            "month": starting_equity,
+        }
 
     def set_quote(self, quote: Quote) -> None:
         self.quotes[quote.symbol] = quote
@@ -55,11 +63,19 @@ class PaperBroker(BrokerAdapter):
     def snapshot_state(self) -> dict[str, object]:
         return {
             "account": self.account.model_dump(mode="json"),
-            "positions": {symbol: position.model_dump(mode="json") for symbol, position in self.positions.items()},
-            "orders": {order_id: order.model_dump(mode="json") for order_id, order in self.orders.items()},
+            "positions": {
+                symbol: position.model_dump(mode="json")
+                for symbol, position in self.positions.items()
+            },
+            "orders": {
+                order_id: order.model_dump(mode="json")
+                for order_id, order in self.orders.items()
+            },
             "realized_pnl": self.realized_pnl,
             "client_order_ids": sorted(self.client_order_ids),
             "peak_equity": self.peak_equity,
+            "period_keys": dict(self.period_keys),
+            "period_baselines": dict(self.period_baselines),
         }
 
     def restore_state(self, state: dict[str, object]) -> None:
@@ -80,27 +96,65 @@ class PaperBroker(BrokerAdapter):
                 for order_id, payload in raw_orders.items()
                 if isinstance(payload, dict)
             }
-        self.realized_pnl = float(state.get("realized_pnl") or self.account.realized_pnl or 0)
+        self.realized_pnl = float(
+            state.get("realized_pnl") or self.account.realized_pnl or 0
+        )
         self.client_order_ids = set(state.get("client_order_ids") or [])
-        self.peak_equity = float(state.get("peak_equity") or self.account.equity or self.starting_equity)
+        self.peak_equity = float(
+            state.get("peak_equity") or self.account.equity or self.starting_equity
+        )
+        raw_period_keys = state.get("period_keys")
+        if isinstance(raw_period_keys, dict):
+            self.period_keys = {
+                "day": str(raw_period_keys.get("day") or ""),
+                "week": str(raw_period_keys.get("week") or ""),
+                "month": str(raw_period_keys.get("month") or ""),
+            }
+        else:
+            self.period_keys = self._period_keys(self.now_provider())
+        raw_period_baselines = state.get("period_baselines")
+        if isinstance(raw_period_baselines, dict):
+            self.period_baselines = {
+                "day": float(raw_period_baselines.get("day") or self.account.equity),
+                "week": float(raw_period_baselines.get("week") or self.account.equity),
+                "month": float(raw_period_baselines.get("month") or self.account.equity),
+            }
+        else:
+            self.period_baselines = {
+                "day": self.account.equity,
+                "week": self.account.equity,
+                "month": self.account.equity,
+            }
+
+    def exact_equity(self) -> float:
+        exposure = sum(
+            position.qty * position.market_price for position in self.positions.values()
+        )
+        return self.account.cash + exposure
 
     async def get_account(self) -> AccountSnapshot:
-        exposure = sum(position.qty * position.market_price for position in self.positions.values())
-        unrealized = sum(position.unrealized_pnl for position in self.positions.values())
-        equity = self.account.cash + exposure
+        unrealized = sum(
+            position.unrealized_pnl for position in self.positions.values()
+        )
+        equity = self.exact_equity()
         self.peak_equity = max(self.peak_equity, equity)
         drawdown = max(0.0, self.peak_equity - equity)
+        now = self.now_provider()
+        self._roll_period_baselines(now, equity)
         self.account.equity = round(equity, 2)
         self.account.buying_power = max(0, round(self.account.cash, 2))
         self.account.realized_pnl = round(self.realized_pnl, 2)
         self.account.unrealized_pnl = round(unrealized, 2)
         self.account.open_pl = round(unrealized, 2)
-        self.account.day_pnl = round(self.realized_pnl + unrealized, 2)
-        self.account.week_pnl = self.account.day_pnl
-        self.account.month_pnl = self.account.day_pnl
+        self.account.day_pnl = round(equity - self.period_baselines["day"], 2)
+        self.account.week_pnl = round(equity - self.period_baselines["week"], 2)
+        self.account.month_pnl = round(equity - self.period_baselines["month"], 2)
         self.account.current_drawdown = round(drawdown, 2)
-        self.account.max_drawdown = max(self.account.max_drawdown, round(drawdown, 2))
-        self.account.updated_at = self.now_provider()
+        self.account.max_drawdown = max(
+            self.account.max_drawdown,
+            round(drawdown, 2),
+        )
+        self.account.updated_at = now
         return self.account
 
     async def get_positions(self) -> list[Position]:
@@ -114,7 +168,12 @@ class PaperBroker(BrokerAdapter):
 
     async def get_market_clock(self) -> dict[str, object]:
         now = self.now_provider()
-        return {"is_open": self.market_open, "timestamp": now.isoformat(), "next_open": None, "next_close": None}
+        return {
+            "is_open": self.market_open,
+            "timestamp": now.isoformat(),
+            "next_open": None,
+            "next_close": None,
+        }
 
     async def submit_order(self, order: Order) -> Order:
         order.status = OrderStatus.SUBMITTED
@@ -155,7 +214,9 @@ class PaperBroker(BrokerAdapter):
                 ) / total_qty
                 existing.qty = total_qty
                 existing.market_price = fill_price
-                existing.unrealized_pnl = (fill_price - existing.avg_entry_price) * existing.qty
+                existing.unrealized_pnl = (
+                    fill_price - existing.avg_entry_price
+                ) * existing.qty
             else:
                 self.positions[order.symbol] = Position(
                     symbol=order.symbol,
@@ -170,10 +231,14 @@ class PaperBroker(BrokerAdapter):
                 sell_qty = min(existing.qty, fill_qty)
                 proceeds = sell_qty * fill_price
                 self.account.cash += proceeds
-                self.realized_pnl += (fill_price - existing.avg_entry_price) * sell_qty
+                self.realized_pnl += (
+                    fill_price - existing.avg_entry_price
+                ) * sell_qty
                 existing.qty -= sell_qty
                 existing.market_price = fill_price
-                existing.unrealized_pnl = (fill_price - existing.avg_entry_price) * existing.qty
+                existing.unrealized_pnl = (
+                    fill_price - existing.avg_entry_price
+                ) * existing.qty
                 if existing.qty <= 0:
                     self.positions.pop(order.symbol, None)
             else:
@@ -184,7 +249,11 @@ class PaperBroker(BrokerAdapter):
 
         order.filled_qty = round(fill_qty, 6)
         order.remaining_qty = max(0.0, round(order.qty - fill_qty, 6))
-        order.status = OrderStatus.FILLED if order.remaining_qty == 0 else OrderStatus.PARTIALLY_FILLED
+        order.status = (
+            OrderStatus.FILLED
+            if order.remaining_qty == 0
+            else OrderStatus.PARTIALLY_FILLED
+        )
         order.filled_at = self.now_provider()
         order.filled_avg_price = fill_price
         order.slippage = round(abs(fill_price - quote.last), 4)
@@ -203,7 +272,11 @@ class PaperBroker(BrokerAdapter):
 
     async def cancel_all_orders(self) -> None:
         for order in self.orders.values():
-            if order.status not in {OrderStatus.FILLED, OrderStatus.CANCELED, OrderStatus.REJECTED}:
+            if order.status not in {
+                OrderStatus.FILLED,
+                OrderStatus.CANCELED,
+                OrderStatus.REJECTED,
+            }:
                 order.status = OrderStatus.CANCELED
 
     async def close_position(self, symbol: str) -> Order | None:
@@ -233,7 +306,11 @@ class PaperBroker(BrokerAdapter):
         if False:
             yield {}
 
-    def _preflight_rejection(self, order: Order, quote: Quote | None) -> str | None:
+    def _preflight_rejection(
+        self,
+        order: Order,
+        quote: Quote | None,
+    ) -> str | None:
         if order.client_order_id in self.client_order_ids:
             return "Duplicate client order id"
         if not self.market_open:
@@ -261,9 +338,17 @@ class PaperBroker(BrokerAdapter):
         if order.order_type == OrderType.MARKETABLE_LIMIT:
             if order.side == OrderSide.BUY:
                 candidate = round(quote.ask * (1 + slippage), 2)
-                return candidate if order.limit_price is None or candidate <= order.limit_price else None
+                return (
+                    candidate
+                    if order.limit_price is None or candidate <= order.limit_price
+                    else None
+                )
             candidate = round(quote.bid * (1 - slippage), 2)
-            return candidate if order.limit_price is None or candidate >= order.limit_price else None
+            return (
+                candidate
+                if order.limit_price is None or candidate >= order.limit_price
+                else None
+            )
 
         if order.order_type == OrderType.LIMIT:
             if order.limit_price is None:
@@ -290,7 +375,10 @@ class PaperBroker(BrokerAdapter):
             )
             if not triggered:
                 return None
-            return self._fill_price(order.model_copy(update={"order_type": OrderType.MARKET}), quote)
+            return self._fill_price(
+                order.model_copy(update={"order_type": OrderType.MARKET}),
+                quote,
+            )
 
         if order.order_type == OrderType.STOP_LIMIT:
             if order.stop_price is None or order.limit_price is None:
@@ -303,11 +391,19 @@ class PaperBroker(BrokerAdapter):
             )
             if not triggered:
                 return None
-            return self._fill_price(order.model_copy(update={"order_type": OrderType.LIMIT}), quote)
+            return self._fill_price(
+                order.model_copy(update={"order_type": OrderType.LIMIT}),
+                quote,
+            )
 
         return None
 
-    def _fillable_qty(self, order: Order, quote: Quote, fill_price: float) -> float:
+    def _fillable_qty(
+        self,
+        order: Order,
+        quote: Quote,
+        fill_price: float,
+    ) -> float:
         participation_qty = max(1.0, quote.volume * self.max_fill_participation)
         fill_qty = min(order.qty, participation_qty)
         if order.order_type == OrderType.LIMIT and order.limit_price:
@@ -326,3 +422,20 @@ class PaperBroker(BrokerAdapter):
                 return 0.0
             fill_qty = min(fill_qty, affordable_qty)
         return round(fill_qty, 6)
+
+    def _period_keys(self, value: datetime) -> dict[str, str]:
+        market_time = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        local_date = market_time.astimezone(ZoneInfo("America/New_York")).date()
+        iso_year, iso_week, _ = local_date.isocalendar()
+        return {
+            "day": local_date.isoformat(),
+            "week": f"{iso_year}-W{iso_week:02d}",
+            "month": f"{local_date.year}-{local_date.month:02d}",
+        }
+
+    def _roll_period_baselines(self, now: datetime, equity: float) -> None:
+        keys = self._period_keys(now)
+        for period in ("day", "week", "month"):
+            if self.period_keys.get(period) != keys[period]:
+                self.period_keys[period] = keys[period]
+                self.period_baselines[period] = equity
