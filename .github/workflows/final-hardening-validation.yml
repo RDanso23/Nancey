@@ -81,7 +81,14 @@ jobs:
         id: tests
         if: steps.install.outcome == 'success' && steps.database.outcome == 'success'
         continue-on-error: true
-        run: pytest -q
+        shell: bash
+        run: |
+          set +e
+          pytest -q > /tmp/nancy-pytest.txt 2>&1
+          code=$?
+          set -e
+          cat /tmp/nancy-pytest.txt
+          exit "$code"
 
       - name: Verify SIP historical access
         id: sip
@@ -211,6 +218,11 @@ jobs:
               'sip': os.environ['SIP_OUTCOME'],
               'replay': os.environ['REPLAY_OUTCOME'],
           }
+          pytest_log = Path('/tmp/nancy-pytest.txt')
+          if pytest_log.exists() and receipt['stage_outcomes']['tests'] != 'success':
+              receipt['pytest_failure_tail'] = '\n'.join(pytest_log.read_text(errors='replace').splitlines()[-60:])
+          else:
+              receipt.pop('pytest_failure_tail', None)
           receipt['pipeline_pass'] = all(
               receipt['stage_outcomes'][name] == 'success'
               for name in ('install', 'lint', 'database', 'tests', 'sip', 'replay')
