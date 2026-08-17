@@ -4,10 +4,12 @@ on:
   push:
     branches:
       - agent/nancy-hardening-pass
+    paths:
+      - scripts/final_validation_trigger.txt
   workflow_dispatch:
 
 concurrency:
-  group: final-nancy-hardening-validation
+  group: nancy-alpaca-historical-research
   cancel-in-progress: true
 
 permissions:
@@ -189,6 +191,10 @@ jobs:
                   'failure_reasons': result.failure_reasons,
                   'data_quality_notes': result.data_quality.notes,
                   'modeling_substitutions': result.data_quality.substitutions_modeling,
+                  'unavailable_news': result.data_quality.unavailable_news,
+                  'unavailable_sec_filings': result.data_quality.unavailable_sec_filings,
+                  'unavailable_macro': result.data_quality.unavailable_macro,
+                  'missing_option_chains': result.data_quality.missing_option_chains,
               }
               receipt['data_integrity_pass'] = bool(
                   receipt['real_historical_data']
