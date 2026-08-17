@@ -1,6 +1,7 @@
 import asyncio
 
 from app.adapters.market_data.base import MarketDataProvider
+from app.adapters.market_data.evidence import PublicEvidenceEngine, PublicMarketEvidence
 from app.config import Settings
 from app.domain.bar_utils import resample_bars
 from app.domain.chart import ChartIntelligenceEngine
@@ -44,15 +45,6 @@ def _intraday_frames(bars):
     return {name: frame for name, frame in frames.items() if len(frame) >= 3}
 
 
-DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER = {
-    "earnings-momentum",
-    "catalyst-momentum",
-    "news-momentum",
-    "bullish-options-momentum",
-    "bearish-options-momentum",
-}
-
-
 class MarketScanner:
     """Concurrent market-perception layer.
 
@@ -69,6 +61,7 @@ class MarketScanner:
         chart_engine: ChartIntelligenceEngine,
         scorer: OpportunityScorer,
         composite_engine: CompositeOpportunityEngine,
+        evidence_engine: PublicEvidenceEngine,
         market_clock: MarketClock | None = None,
         parallel_scan_concurrency: int = 12,
         failure_ratio_halt: float = 0.50,
@@ -79,6 +72,7 @@ class MarketScanner:
         self.chart_engine = chart_engine
         self.scorer = scorer
         self.composite_engine = composite_engine
+        self.evidence_engine = evidence_engine
         self.market_clock = market_clock
         self.parallel_scan_concurrency = max(1, parallel_scan_concurrency)
         self.failure_ratio_halt = max(0.10, min(1.0, failure_ratio_halt))
@@ -197,17 +191,35 @@ class MarketScanner:
                 None if symbol == "SPY" else benchmark_frames,
             )
             chart = self.chart_engine.analyze(symbol, bars[-60:])
+            try:
+                evidence = await self.evidence_engine.for_symbol(
+                    symbol,
+                    underlying_price=(
+                        quote.last if trend.score >= 80 and chart.score >= 70 else None
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - market-price strategies remain usable without optional evidence
+                evidence = PublicMarketEvidence(symbol=symbol, as_of=quote.timestamp)
+                evidence.limitations.append("Optional public evidence lookup failed closed")
             context = StrategyContext(
                 quote=quote,
                 bars=bars,
                 trend=trend,
                 chart=chart,
+                catalyst_score=evidence.catalyst_score if evidence.news_verified else 0,
+                news_score=evidence.news_score if evidence.news_verified else 0,
+                earnings_score=evidence.earnings_score if evidence.news_verified else 0,
+                options_score=evidence.option_snapshot.score,
+                # Research option bars/chain do not imply a tradable historical BBO. Keep
+                # option strategies disabled until the broker/execution path is fully option-aware.
+                options_execution_available=False,
+                option_contract_symbol=evidence.option_snapshot.contract_symbol,
             )
-            signals = [
-                signal
-                for signal in self.strategies.generate_signals(context)
-                if signal.strategy not in DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER
-            ]
+            signals = self.strategies.generate_signals(context)
+            evidence_timestamp = max(
+                (item.timestamp for item in evidence.items if item.timestamp <= evidence.as_of),
+                default=None,
+            )
             provenance = InformationProvenance(
                 source=getattr(
                     self.market_data,
@@ -218,9 +230,14 @@ class MarketScanner:
                         "market_data:unknown",
                     ),
                 ),
+                publication_timestamp=evidence_timestamp,
                 public_status=InformationStatus.PUBLIC,
-                verification_status="verified_public_market_data",
-                reliability=0.65,
+                verification_status=(
+                    "verified_public_market_and_timestamped_evidence"
+                    if evidence.news_verified or evidence.sec_verified or evidence.macro_verified
+                    else "verified_public_market_data"
+                ),
+                reliability=0.70 if evidence.news_verified else 0.65,
             )
             return [
                 self.scorer.score(
@@ -251,6 +268,7 @@ def build_default_scanner(
             freshness_thresholds=settings.freshness_thresholds_seconds,
             family_caps=settings.signal_family_caps,
         ),
+        evidence_engine=PublicEvidenceEngine(settings, market_data),
         market_clock=MarketClock(settings),
         parallel_scan_concurrency=settings.nancy_parallel_scan_concurrency,
         failure_ratio_halt=settings.nancy_parallel_scan_failure_ratio_halt,
