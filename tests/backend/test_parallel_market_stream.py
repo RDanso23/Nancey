@@ -70,7 +70,7 @@ def test_subminute_trades_spiking_at_exact_same_time_share_one_batch():
         nancy_live_stream_enabled=False,
         nancy_spike_trade_window_seconds=5,
         nancy_spike_price_move_pct=0.01,
-        nancy_spike_relative_volume=100,
+        nancy_spike_relative_volume=20,
         nancy_simultaneous_event_window_ms=250,
     )
     hub = AlpacaLiveEventHub(settings)
