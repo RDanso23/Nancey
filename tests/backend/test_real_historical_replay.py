@@ -70,6 +70,59 @@ async def test_alpaca_replay_loads_real_bars_without_demo_fallback():
 
 
 @pytest.mark.asyncio
+async def test_alpaca_replay_retries_http_429_then_uses_real_bars():
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "0"},
+                json={"message": "rate limit"},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "bars": {
+                    "SPY": [
+                        {
+                            "t": "2026-01-02T14:30:00Z",
+                            "o": 610.0,
+                            "h": 611.0,
+                            "l": 609.5,
+                            "c": 610.5,
+                            "v": 150000,
+                        }
+                    ]
+                },
+                "next_page_token": None,
+            },
+        )
+
+    settings = Settings(
+        nancy_replay_historical_source="alpaca",
+        nancy_replay_alpaca_feed="iex",
+        alpaca_paper_api_key=SecretStr(" test-key "),
+        alpaca_paper_secret_key=SecretStr(" test-secret "),
+    )
+    provider = HistoricalReplayProvider(
+        settings,
+        date(2026, 1, 2),
+        transport=httpx.MockTransport(handler),
+    )
+
+    await provider.initialize()
+    bars = await provider.get_bars("SPY", limit=5)
+
+    assert calls == 2
+    assert bars
+    assert bars[-1].close == 610.5
+    assert provider.historical_data_source.startswith("alpaca_iex_real")
+
+
+@pytest.mark.asyncio
 async def test_alpaca_replay_fails_closed_without_credentials():
     settings = Settings(nancy_replay_historical_source="alpaca")
     provider = HistoricalReplayProvider(settings, date(2026, 1, 2))
@@ -79,6 +132,19 @@ async def test_alpaca_replay_fails_closed_without_credentials():
 
     assert provider.historical_data_source.startswith("alpaca_")
     assert provider._bars_by_symbol == {}
+
+
+@pytest.mark.asyncio
+async def test_alpaca_replay_fails_closed_on_blank_credentials():
+    settings = Settings(
+        nancy_replay_historical_source="alpaca",
+        alpaca_paper_api_key=SecretStr(" "),
+        alpaca_paper_secret_key=SecretStr(""),
+    )
+    provider = HistoricalReplayProvider(settings, date(2026, 1, 2))
+
+    with pytest.raises(RuntimeError, match="demo fallback is disabled"):
+        await provider.initialize()
 
 
 @pytest.mark.asyncio
