@@ -141,11 +141,26 @@ class NancyRuntime:
     async def health_checks(self) -> list[HealthCheck]:
         paper_status = await self.paper_session.get_status()
         replay_status = await self.replay_session.get_status()
+        try:
+            real_feed_selected = (
+                self.market_data_mode == MarketDataMode.FULL_MARKET
+                or self.settings.nancy_paper_market_data_source == "alpaca"
+            )
+            market_capability = (
+                await self.market_data.entitlement_test()
+                if real_feed_selected
+                else await self.market_data.capability()
+            )
+            market_feed_ok = market_capability.status_label in {"Active", "Demo"}
+            market_feed_detail = market_capability.message
+        except Exception as exc:
+            market_feed_ok = False
+            market_feed_detail = f"Market feed health check failed closed: {exc.__class__.__name__}"
         checks = [
             HealthCheck(name="api", ok=True, detail="FastAPI process responding"),
             HealthCheck(name="trading_engine", ok=self.engine_state != EngineState.HALTED, detail=self.engine_state),
             HealthCheck(name="broker", ok=True, detail="Paper broker active"),
-            HealthCheck(name="market_feed", ok=True, detail=(await self.market_data.capability()).message),
+            HealthCheck(name="market_feed", ok=market_feed_ok, detail=market_feed_detail),
             HealthCheck(name="risk_engine", ok=True, detail="Risk limits configured"),
             HealthCheck(name="paper_session", ok=paper_status.state.value != "halted", detail=paper_status.state.value),
             HealthCheck(name="replay_practice", ok=replay_status.state != ReplaySessionState.HALTED, detail=replay_status.state.value),
@@ -242,7 +257,7 @@ class NancyRuntime:
     async def activate_full_market(self) -> DataCapability:
         provider = AlpacaFullMarketProvider(self.settings)
         capability = await provider.entitlement_test()
-        if capability.full_consolidated_equities and capability.real_time_options:
+        if capability.full_consolidated_equities:
             self.market_data_mode = MarketDataMode.FULL_MARKET
             self.market_data = provider
             self.scanner = build_default_scanner(self.market_data, self.settings)
