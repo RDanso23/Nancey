@@ -40,8 +40,7 @@ async def protect_mutation_api(request: Request, call_next):
     settings = get_settings()
     mutating = request.method.upper() not in {"GET", "HEAD", "OPTIONS"}
     if mutating and request.url.path.startswith("/api/") and settings.mutation_auth_required:
-        configured = settings.nancy_api_mutation_token
-        if configured is None:
+        if not settings.mutation_token_configured:
             return JSONResponse(
                 status_code=503,
                 content={
@@ -52,7 +51,8 @@ async def protect_mutation_api(request: Request, call_next):
                 },
             )
         supplied = request.headers.get("X-Nancy-Token") or ""
-        expected = configured.get_secret_value()
+        assert settings.nancy_api_mutation_token is not None
+        expected = settings.nancy_api_mutation_token.get_secret_value().strip()
         if not supplied or not compare_digest(supplied, expected):
             return JSONResponse(status_code=401, content={"detail": "Invalid operator token"})
     return await call_next(request)
