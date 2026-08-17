@@ -1,16 +1,66 @@
 {
-  "data_integrity_pass": false,
-  "generated_at": "2026-08-17T14:14:47.690851+00:00",
-  "pipeline_pass": false,
-  "pytest_failure_tail": "    @pytest.mark.asyncio\n    async def test_scanner_returns_structured_opportunities():\n        settings = Settings()\n        provider = AlpacaBasicProvider(settings)\n        scanner = build_default_scanner(provider)\n        risk = RiskManager(settings).snapshot(AccountSnapshot(), [])\n    \n        opportunities = await scanner.scan(AccountSnapshot(), [], risk.score, limit=10)\n    \n>       assert opportunities\nE       assert []\n\n../tests/backend/test_scanner.py:18: AssertionError\n_ test_official_blind_validation_with_basic_demo_data_is_invalid_not_official __\n\n    @pytest.mark.asyncio\n    async def test_official_blind_validation_with_basic_demo_data_is_invalid_not_official():\n        repository = FakeValidationRepository()\n        engine = BlindValidationEngine(Settings(nancy_paper_slippage_bps=0), repository)\n    \n        result = await engine.run_blind_historical(\n            ValidationRunRequest(\n                start_date=date(2026, 3, 9),\n                end_date=date(2026, 3, 9),\n                starting_balance=2000,\n                official=True,\n                tick_minutes=60,\n                max_sessions=1,\n            )\n        )\n    \n>       assert result.status == ValidationStatus.OFFICIAL_VALIDATION_INVALID\nE       AssertionError: assert <ValidationSt...FICIENT DATA'> == <ValidationSt...TION_INVALID'>\nE         \nE         - OFFICIAL_VALIDATION_INVALID\nE         + INSUFFICIENT DATA\n\n../tests/backend/test_validation_system.py:231: AssertionError\n=========================== short test summary info ============================\nFAILED test_api.py::test_validation_api_records_blind_run_without_unlocking_live - AssertionError: assert 'INSUFFICIENT DATA' == 'OFFICIAL_VALIDATION_INVALID'\n  \n  - OFFICIAL_VALIDATION_INVALID\n  + INSUFFICIENT DATA\nFAILED test_real_historical_replay.py::test_alpaca_replay_fails_closed_without_credentials - Failed: DID NOT RAISE RuntimeError\nFAILED test_replay_practice.py::test_replay_allows_multiple_simultaneous_positions_when_risk_permits - assert 0 == 2\n +  where 0 = len({})\n +    where {} = <app.services.replay_session.ReplayPracticeTrader object at 0x7f6200909950>.positions\nFAILED test_replay_practice.py::test_replay_enforces_four_trade_daily_maximum - AssertionError: assert 0 == 4\n +  where 0 = ReplayPracticeStatus(session_id='replay-session', mode=<TradingMode.REPLAY_PRACTICE: 'replay_practice'>, state=<Replay... composite_opportunities_evaluated=6, composite_opportunities_rejected=6, approved_opportunities=0, executed_trades=0)).trades_today\n +    where ReplayPracticeStatus(session_id='replay-session', mode=<TradingMode.REPLAY_PRACTICE: 'replay_practice'>, state=<Replay... composite_opportunities_evaluated=6, composite_opportunities_rejected=6, approved_opportunities=0, executed_trades=0)) = <app.services.replay_session.ReplayPracticeTrader object at 0x7f6200538950>.status\nFAILED test_replay_practice.py::test_replay_crash_restart_recovers_paused_state_and_positions - AssertionError: assert 'AAPL' in {}\n +  where {} = <app.services.replay_session.ReplayPracticeTrader object at 0x7f61fafe59d0>.positions\nFAILED test_replay_practice.py::test_replay_state_counters_and_account_do_not_contaminate_paper_state - AssertionError: assert 0 == 1\n +  where 0 = ReplayPracticeStatus(session_id='replay-session', mode=<TradingMode.REPLAY_PRACTICE: 'replay_practice'>, state=<Replay... composite_opportunities_evaluated=1, composite_opportunities_rejected=1, approved_opportunities=0, executed_trades=0)).replay_trades_used\nFAILED test_scanner.py::test_scanner_returns_structured_opportunities - assert []\nFAILED test_validation_system.py::test_official_blind_validation_with_basic_demo_data_is_invalid_not_official - AssertionError: assert <ValidationSt...FICIENT DATA'> == <ValidationSt...TION_INVALID'>\n  \n  - OFFICIAL_VALIDATION_INVALID\n  + INSUFFICIENT DATA\n8 failed, 101 passed in 32.25s",
+  "data_integrity_pass": true,
+  "data_quality_notes": [
+    "Historical option chains unavailable; option results are not counted as actual contract history."
+  ],
+  "data_source": "alpaca_sip_historical",
+  "ending_balance": 1836.23,
+  "expectancy_per_trade": -0.67,
+  "failure_reasons": [
+    "Manual/research run is not official validation"
+  ],
+  "generated_at": "2026-08-17T14:24:07.927340+00:00",
+  "high_conviction": {
+    "pnl": 0,
+    "trades": 0
+  },
+  "losing_trades": 142,
+  "maximum_drawdown": 169.73,
+  "maximum_drawdown_pct": 0.0849,
+  "metrics_reconciled": true,
+  "modeling_substitutions": [
+    "Historical bid/ask quote tape is not loaded; bid/ask is conservatively modeled from the latest visible real bar.",
+    "Historical news, SEC filing, and macro catalyst feeds are not connected yet, so verified Catalyst Score remains unavailable.",
+    "Historical options contract data is unavailable; calls, puts, and spreads are marked unavailable instead of estimated from stock prices.",
+    "Real Alpaca SIP 1-minute historical stock bars are used for price and volume."
+  ],
+  "net_pnl": -163.77,
+  "pipeline_pass": true,
+  "profit_factor": 0.6436,
+  "real_historical_data": true,
+  "reconciliation_error": 0.0,
+  "regime_pnl": {
+    "low volatility": -156.22,
+    "mild bearish": -63.96,
+    "mild bullish": 53.33,
+    "sideways/choppy": 3.08
+  },
+  "return_pct": -0.0819,
   "stage_outcomes": {
     "database": "success",
     "install": "success",
     "lint": "success",
-    "replay": "skipped",
+    "replay": "success",
     "sip": "success",
-    "tests": "failure"
+    "tests": "success"
+  },
+  "starting_balance": 2000.0,
+  "status": "RESEARCH REPLAY - NOT OFFICIAL VALIDATION",
+  "strategy_pnl": {
+    "breakout, momentum": -32.87,
+    "breakout, momentum, relative_strength": -27.18,
+    "breakout, momentum, relative_strength, trend": 1.86,
+    "breakout, momentum, trend": -12.67,
+    "breakout, momentum, vwap": -33.54,
+    "breakout, vwap": -31.74,
+    "momentum, relative_strength, trend, vwap": -25.13,
+    "momentum, relative_strength, vwap": 5.92,
+    "momentum, trend, vwap": 13.6,
+    "relative_strength, trend, vwap": -22.04
   },
   "strategy_positive": false,
-  "validated_commit": "f0ee1bf5d77a0d02b185d7cd3a1f4df35bc0600f"
+  "total_trades": 245,
+  "validated_commit": "f9bd090f2d40ba301e7565fbf89af3e31cf5cbb7",
+  "win_rate": 0.4204,
+  "winning_trades": 103
 }
