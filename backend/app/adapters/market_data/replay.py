@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime, timedelta
 from math import sin
 
+import httpx
 import pandas as pd
 
 from app.adapters.market_data.alpaca import DEFAULT_SYMBOLS
@@ -44,6 +45,9 @@ class HistoricalReplayProvider(MarketDataProvider):
             self._simulated_clock = datetime.combine(replay_date, datetime.min.time(), tzinfo=EASTERN).replace(
                 hour=12
             ).astimezone(UTC)
+
+    async def initialize(self) -> None:
+        """Demo replay needs no external initialization."""
 
     async def capability(self) -> DataCapability:
         return DataCapability(
@@ -193,3 +197,164 @@ class HistoricalReplayProvider(MarketDataProvider):
         if value.tzinfo is None:
             return value.replace(tzinfo=UTC)
         return value.astimezone(UTC)
+
+
+class AlpacaHistoricalReplayProvider(HistoricalReplayProvider):
+    """Real 1-minute Alpaca historical stock bars with fail-closed loading.
+
+    Prices and volumes come from Alpaca historical bars. Historical bid/ask quote tape is not
+    loaded yet, so replay quotes are modeled around the latest visible real close and explicitly
+    disclosed as a modeling substitution.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        replay_date: date,
+        starting_clock: datetime | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        super().__init__(settings, replay_date, starting_clock)
+        self.feed = settings.nancy_replay_alpaca_feed
+        self.transport = transport
+        self._initialized = False
+        self.historical_data_source = f"alpaca_{self.feed}_real_1min_bars_modeled_quotes"
+        self.limitations = [
+            f"Real Alpaca {self.feed.upper()} 1-minute historical stock bars are used for price and volume.",
+            "Historical bid/ask quote tape is not loaded; bid/ask is conservatively modeled from the latest visible real bar.",
+            "Historical options contract data is unavailable; calls, puts, and spreads are marked unavailable instead of estimated from stock prices.",
+            "Historical news, SEC filing, and macro catalyst feeds are not connected yet, so verified Catalyst Score remains unavailable.",
+        ]
+
+    async def initialize(self) -> None:
+        if self._initialized:
+            return
+        if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
+            raise RuntimeError(
+                "Real historical replay requires ALPACA_PAPER_API_KEY and ALPACA_PAPER_SECRET_KEY; demo fallback is disabled."
+            )
+        bounds = self.session_bounds()
+        self._bars_by_symbol = {symbol: [] for symbol in DEFAULT_SYMBOLS}
+        if not bounds:
+            self._initialized = True
+            return
+        open_utc, close_utc = bounds
+        headers = {
+            "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value(),
+            "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value(),
+        }
+        params: dict[str, str | int] = {
+            "symbols": ",".join(DEFAULT_SYMBOLS),
+            "timeframe": "1Min",
+            "start": open_utc.isoformat(),
+            "end": close_utc.isoformat(),
+            "limit": 10_000,
+            "feed": self.feed,
+            "adjustment": "all",
+            "sort": "asc",
+        }
+        total = 0
+        page_token: str | None = None
+        async with httpx.AsyncClient(
+            base_url=self.settings.alpaca_market_data_base_url,
+            timeout=30,
+            transport=self.transport,
+        ) as client:
+            while True:
+                request_params = dict(params)
+                if page_token:
+                    request_params["page_token"] = page_token
+                response = await client.get("/v2/stocks/bars", params=request_params, headers=headers)
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as exc:
+                    status = exc.response.status_code
+                    raise RuntimeError(
+                        f"Alpaca real historical replay request failed with HTTP {status}; demo fallback is disabled."
+                    ) from exc
+                payload = response.json()
+                raw_bars = payload.get("bars") or {}
+                if not isinstance(raw_bars, dict):
+                    raise RuntimeError("Alpaca historical response had an unexpected bars format.")
+                for symbol, items in raw_bars.items():
+                    if symbol not in self._bars_by_symbol or not isinstance(items, list):
+                        continue
+                    for item in items:
+                        try:
+                            timestamp = datetime.fromisoformat(str(item["t"]).replace("Z", "+00:00"))
+                            bar = Bar(
+                                symbol=symbol,
+                                timestamp=self._as_utc(timestamp),
+                                open=float(item["o"]),
+                                high=float(item["h"]),
+                                low=float(item["l"]),
+                                close=float(item["c"]),
+                                volume=int(item["v"]),
+                            )
+                        except (KeyError, TypeError, ValueError) as exc:
+                            raise RuntimeError("Alpaca historical response contained an invalid bar.") from exc
+                        if open_utc <= bar.timestamp < close_utc:
+                            self._bars_by_symbol[symbol].append(bar)
+                            total += 1
+                page_token = payload.get("next_page_token")
+                if not page_token:
+                    break
+        for symbol in DEFAULT_SYMBOLS:
+            self._bars_by_symbol[symbol].sort(key=lambda bar: bar.timestamp)
+        if total == 0:
+            raise RuntimeError(
+                f"Alpaca returned no {self.feed.upper()} historical bars for {self.replay_date}; demo fallback is disabled."
+            )
+        missing = [symbol for symbol, bars in self._bars_by_symbol.items() if not bars]
+        if missing:
+            self.limitations.append(
+                "Alpaca returned no bars for these symbols on this session: " + ", ".join(sorted(missing))
+            )
+        self._initialized = True
+
+    async def capability(self) -> DataCapability:
+        return DataCapability(
+            mode=MarketDataMode.BASIC,
+            full_consolidated_equities=self.feed == "sip",
+            real_time_options=False,
+            full_market_scanner=False,
+            status_label="Real Historical Bars",
+            message=(
+                f"Replay is using real Alpaca {self.feed.upper()} 1-minute historical stock bars. "
+                "Historical bid/ask remains modeled and historical catalysts/options are unavailable."
+            ),
+        )
+
+    async def get_quote(self, symbol: str) -> Quote:
+        visible = self._visible_bars(symbol)
+        if not visible:
+            return Quote(
+                symbol=symbol,
+                bid=0,
+                ask=0,
+                last=0,
+                volume=0,
+                avg_volume=1,
+                timestamp=self.current_time(),
+            )
+        bar = visible[-1]
+        spread_bps = max(0.0, self.settings.nancy_replay_modeled_spread_bps)
+        spread = max(0.01, bar.close * spread_bps / 10_000)
+        elapsed_volume = sum(item.volume for item in visible)
+        recent = visible[-min(20, len(visible)) :]
+        recent_avg_minute_volume = sum(item.volume for item in recent) / max(1, len(recent))
+        expected_elapsed_volume = max(1, int(recent_avg_minute_volume * len(visible)))
+        return Quote(
+            symbol=symbol,
+            bid=round(max(0.01, bar.close - spread / 2), 2),
+            ask=round(bar.close + spread / 2, 2),
+            last=bar.close,
+            volume=max(1, elapsed_volume),
+            avg_volume=expected_elapsed_volume,
+            timestamp=bar.timestamp,
+        )
+
+    def _build_bars(self, symbol: str) -> list[Bar]:
+        raise RuntimeError(
+            f"Real historical bars for {symbol} were requested before Alpaca initialization; demo fallback is disabled."
+        )
