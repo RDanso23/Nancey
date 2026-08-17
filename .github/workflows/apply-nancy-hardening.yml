@@ -29,6 +29,7 @@ jobs:
         run: |
           python scripts/apply_nancy_hardening.py
           python scripts/fix_hardening_lint.py
+          python scripts/fix_hardening_behavior.py
 
       - name: Install backend
         working-directory: backend
@@ -37,6 +38,22 @@ jobs:
       - name: Lint hardened code
         working-directory: backend
         run: ruff check app ../tests/backend/test_hardening_regressions.py ../tests/backend/test_risk_v02.py
+
+      - name: Initialize test database
+        working-directory: backend
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+
+          asyncio.run(main())
+          PY
 
       - name: Test backend
         working-directory: backend
