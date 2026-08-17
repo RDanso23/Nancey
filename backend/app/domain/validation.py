@@ -518,11 +518,16 @@ class BlindValidationEngine:
         self.thresholds = ValidationThresholds()
 
     async def run_blind_historical(self, request: ValidationRunRequest) -> ValidationRunResult:
-        data_provider = (
-            "full_market_historical_unavailable"
-            if request.data_mode == MarketDataMode.FULL_MARKET
-            else "basic_demo_historical"
-        )
+        if self.settings.nancy_replay_historical_source == "alpaca":
+            data_provider = (
+                f"alpaca_{self.settings.nancy_replay_alpaca_feed}_real_1min_bars_modeled_quotes"
+            )
+        else:
+            data_provider = (
+                "full_market_historical_unavailable"
+                if request.data_mode == MarketDataMode.FULL_MARKET
+                else "basic_demo_historical"
+            )
         config = self.config_freezer.freeze(
             starting_balance=request.starting_balance,
             deterministic_seed=request.deterministic_seed,
@@ -594,9 +599,16 @@ class BlindValidationEngine:
             balance = final_status.current_equity
 
         combined_quality = self.data_quality.combine(quality_reports)
-        if request.data_mode == MarketDataMode.FULL_MARKET:
-            combined_quality.notes.append("Full Market historical entitlement unavailable in this environment; comparison uses Basic replay fallback.")
-            combined_quality.substitutions_modeling.append("full_market_historical_fallback_to_basic")
+        if (
+            request.data_mode == MarketDataMode.FULL_MARKET
+            and self.settings.nancy_replay_historical_source != "alpaca"
+        ):
+            combined_quality.notes.append(
+                "Full Market historical entitlement unavailable in this environment; comparison uses Basic replay fallback."
+            )
+            combined_quality.substitutions_modeling.append(
+                "full_market_historical_fallback_to_basic"
+            )
         metrics = self.analyzer.metrics(
             all_journal,
             all_curve,
