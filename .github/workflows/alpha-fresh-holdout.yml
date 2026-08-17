@@ -1,0 +1,130 @@
+name: Alpha Fresh Holdout
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: alpha-fresh-holdout-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frozen-holdout:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+      NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
+      NANCY_REPLAY_ALPACA_FEED: iex
+      NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend
+        run: python -m pip install -e '.[dev]'
+
+      - name: Check Alpaca credentials
+        id: credentials
+        shell: bash
+        run: |
+          if [[ -n "$ALPACA_PAPER_API_KEY" && -n "$ALPACA_PAPER_SECRET_KEY" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "HOLDOUT_SKIPPED=Alpaca paper credential secrets are not configured."
+          fi
+
+      - name: Initialize holdout database
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+
+          asyncio.run(main())
+          PY
+
+      - name: Run frozen October-December 2024 shadow Alpha holdout
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          python - <<'PY'
+          import asyncio
+          import json
+          from datetime import date
+
+          from app.config import Settings
+          from app.domain.schemas import ValidationRunRequest
+          from app.persistence.journal import JournalRepository
+          from app.services.alpha_validation import AlphaBlindValidationEngine
+
+          async def main():
+              engine = AlphaBlindValidationEngine(
+                  Settings(nancy_paper_slippage_bps=8),
+                  JournalRepository(),
+              )
+              result = await engine.run_blind_historical(
+                  ValidationRunRequest(
+                      start_date=date(2024, 10, 1),
+                      end_date=date(2024, 12, 31),
+                      starting_balance=2000,
+                      official=False,
+                      tick_minutes=15,
+                      label=(
+                          "Frozen Oct-Dec 2024 Alpha shadow holdout; model and thresholds "
+                          "fixed before first observation"
+                      ),
+                  )
+              )
+              metrics = result.metrics
+              payload = {
+                  "status": result.status.value,
+                  "start_date": result.start_date.isoformat(),
+                  "end_date": result.end_date.isoformat(),
+                  "sessions": len(result.daily_results),
+                  "starting_balance": metrics.starting_balance,
+                  "ending_balance": metrics.ending_balance,
+                  "net_pnl": metrics.net_pnl,
+                  "return_pct": metrics.return_pct,
+                  "total_trades": metrics.total_trades,
+                  "winning_trades": metrics.winning_trades,
+                  "losing_trades": metrics.losing_trades,
+                  "win_rate": metrics.win_rate,
+                  "expectancy_per_trade": metrics.expectancy_per_trade,
+                  "profit_factor": metrics.profit_factor,
+                  "maximum_drawdown": metrics.maximum_drawdown,
+                  "maximum_drawdown_pct": metrics.maximum_drawdown_pct,
+                  "rejected_opportunities": metrics.rejected_opportunities,
+                  "strategy_pnl": metrics.performance_by_strategy,
+                  "regime_pnl": metrics.performance_by_market_regime,
+                  "metrics_reconciled": result.data_quality.metrics_reconciled,
+                  "reconciliation_error": result.data_quality.reconciliation_error,
+                  "data_gaps": result.data_quality.data_gaps,
+                  "real_historical_data": result.data_quality.real_historical_data,
+                  "data_quality_invalid": result.data_quality.invalid,
+                  "failure_reasons": result.failure_reasons,
+                  "alpha_status": engine.last_alpha_status,
+              }
+              print(
+                  "NANCY_ALPHA_FROZEN_HOLDOUT_OCT_DEC_2024="
+                  + json.dumps(payload, sort_keys=True)
+              )
+
+          asyncio.run(main())
+          PY
