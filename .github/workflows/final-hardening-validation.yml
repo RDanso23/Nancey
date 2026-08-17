@@ -16,12 +16,6 @@ jobs:
     defaults:
       run:
         working-directory: backend
-    env:
-      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
-      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
-      NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
-      NANCY_REPLAY_ALPACA_FEED: sip
-      NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
     steps:
       - name: Checkout exact hardening branch
         uses: actions/checkout@v4
@@ -94,6 +88,12 @@ jobs:
         id: sip
         if: steps.install.outcome == 'success'
         continue-on-error: true
+        env:
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
+          NANCY_REPLAY_ALPACA_FEED: sip
+          NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
         run: |
           python - <<'PY'
           import asyncio
@@ -118,6 +118,12 @@ jobs:
         id: replay
         if: steps.install.outcome == 'success' && steps.tests.outcome == 'success' && steps.sip.outcome == 'success'
         continue-on-error: true
+        env:
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
+          NANCY_REPLAY_ALPACA_FEED: sip
+          NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
         run: |
           python - <<'PY'
           import asyncio
