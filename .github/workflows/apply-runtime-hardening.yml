@@ -34,6 +34,6 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add backend/app/services/trading_engine.py
-          git commit -m 'Harden runtime feed health checks'
+          git add backend/app/services/trading_engine.py backend/app/adapters/broker/paper.py
+          git commit -m 'Harden runtime feed and period accounting'
           git push origin HEAD:${{ github.event.pull_request.head.ref }}
