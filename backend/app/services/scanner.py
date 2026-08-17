@@ -80,6 +80,7 @@ class MarketScanner:
         symbols = (await self.market_data.list_tradable_symbols())[:limit]
         opportunities: list[Opportunity] = []
         symbols_scanned = 0
+        source = self._provenance_source()
         for symbol in symbols:
             symbols_scanned += 1
             quote = await self.market_data.get_quote(symbol)
@@ -99,9 +100,13 @@ class MarketScanner:
             context = StrategyContext(quote=quote, bars=bars, trend=trend, chart=chart)
             signals = self.strategies.generate_signals(context)
             provenance = InformationProvenance(
-                source="market_data:alpaca_or_demo",
+                source=source,
                 public_status=InformationStatus.PUBLIC,
-                verification_status="verified_public_market_data",
+                verification_status=(
+                    "synthetic_demo_market_data"
+                    if "demo" in source
+                    else "verified_public_market_data"
+                ),
                 reliability=0.65,
             )
             for signal in signals:
@@ -117,6 +122,12 @@ class MarketScanner:
                     )
                 )
         return sorted(opportunities, key=lambda item: item.score, reverse=True), symbols_scanned
+
+    def _provenance_source(self) -> str:
+        historical_source = getattr(self.market_data, "historical_data_source", None)
+        if historical_source:
+            return f"market_data:{historical_source}"
+        return str(getattr(self.market_data, "provenance_source", "market_data:unknown"))
 
 
 def build_default_scanner(market_data: MarketDataProvider, settings: Settings | None = None) -> MarketScanner:
