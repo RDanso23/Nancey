@@ -33,9 +33,18 @@ jobs:
         run: python -m pip install -e '.[dev]'
       - name: Format and lint
         working-directory: backend
+        shell: bash
         run: |
           ruff check --fix app ../tests/backend/test_signal_risk_integrity.py
-          ruff check app ../tests/backend/test_signal_risk_integrity.py
+          set +e
+          ruff check app ../tests/backend/test_signal_risk_integrity.py > /tmp/lint.txt 2>&1
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            msg=$(tail -n 30 /tmp/lint.txt | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=Signal risk lint failed::$msg"
+            exit "$code"
+          fi
       - name: Initialize database
         working-directory: backend
         run: |
@@ -51,7 +60,18 @@ jobs:
           PY
       - name: Test backend
         working-directory: backend
-        run: pytest -q
+        shell: bash
+        run: |
+          set +e
+          pytest -q > /tmp/pytest.txt 2>&1
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            msg=$(tail -n 45 /tmp/pytest.txt | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=Signal risk tests failed::$msg"
+            exit "$code"
+          fi
+          cat /tmp/pytest.txt
       - name: Commit validated fixes
         run: |
           git config user.name "github-actions[bot]"
