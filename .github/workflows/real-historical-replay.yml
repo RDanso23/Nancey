@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  jan-aug-real-replay:
+  current-week-profit-replay:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -69,7 +69,7 @@ jobs:
           from app.config import Settings
 
           async def main():
-              provider = HistoricalReplayProvider(Settings(), date(2026, 1, 2))
+              provider = HistoricalReplayProvider(Settings(), date(2026, 8, 14))
               await provider.initialize()
               bars = await provider.get_bars("SPY", limit=5)
               if not bars:
@@ -79,7 +79,7 @@ jobs:
           asyncio.run(main())
           PY
 
-      - name: Run January-August real historical research replay
+      - name: Run Aug 10-14 profit-quality comparison replay
         if: steps.credentials.outputs.available == 'true'
         run: |
           python - <<'PY'
@@ -96,12 +96,12 @@ jobs:
               settings = Settings(nancy_paper_slippage_bps=8)
               result = await BlindValidationEngine(settings, JournalRepository()).run_blind_historical(
                   ValidationRunRequest(
-                      start_date=date(2026, 1, 2),
+                      start_date=date(2026, 8, 10),
                       end_date=date(2026, 8, 14),
                       starting_balance=2000,
                       official=False,
                       tick_minutes=15,
-                      label="Jan-Aug real Alpaca historical research replay",
+                      label="Realtime event brain profit-quality Aug 10-14 comparison replay",
                   )
               )
               metrics = result.metrics
