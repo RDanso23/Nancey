@@ -33,6 +33,7 @@ class MarketScanner:
         market_clock: MarketClock | None = None,
         max_concurrency: int = 8,
         symbol_timeout_seconds: float = 6.0,
+        settings: Settings | None = None,
     ) -> None:
         self.market_data = market_data
         self.strategies = strategies
@@ -43,6 +44,7 @@ class MarketScanner:
         self.market_clock = market_clock
         self.max_concurrency = max(1, max_concurrency)
         self.symbol_timeout_seconds = max(0.1, symbol_timeout_seconds)
+        self.settings = settings or Settings()
         self.latest_snapshot = ScannerSnapshot()
 
     async def scan(
@@ -64,6 +66,7 @@ class MarketScanner:
     ) -> ScannerSnapshot:
         raw_opportunities, symbols_scanned = await self.scan_raw(account, positions, risk_meter, limit)
         composites, metrics = self.composite_engine.aggregate(raw_opportunities)
+        composites = [item for item in composites if self._profit_quality_pass(item)]
         metrics.symbols_scanned = symbols_scanned
         metrics.qualified_symbols = len(composites)
         metrics.raw_strategy_signals = len(raw_opportunities)
@@ -75,6 +78,30 @@ class MarketScanner:
         )
         self.latest_snapshot = snapshot
         return snapshot
+
+    def _profit_quality_pass(self, opportunity: CompositeOpportunity) -> bool:
+        """Favor positive expectancy over trade count when the monthly objective is enabled.
+
+        The monthly dollar objective is never used to force a trade or relax loss limits. Instead,
+        weak or conflicted setups are filtered before capital approval so Turbo concentrates on
+        higher-quality opportunities.
+        """
+        if not self.settings.nancy_profit_objective_enabled:
+            return True
+        if opportunity.score < self.settings.nancy_turbo_min_entry_score:
+            return False
+        if (
+            opportunity.independent_confirmation_count
+            < self.settings.nancy_profit_quality_min_confirmations
+        ):
+            return False
+        if opportunity.execution_score < self.settings.nancy_profit_quality_min_execution_score:
+            return False
+        if opportunity.risk_meter > self.settings.nancy_profit_quality_max_risk_meter:
+            return False
+        if opportunity.conflicting_signals:
+            return False
+        return True
 
     async def scan_raw(
         self,
@@ -88,13 +115,7 @@ class MarketScanner:
         if not symbols:
             return [], 0
 
-        # Alpaca supports a multi-symbol latest-quotes endpoint. When the provider exposes it,
-        # take one common quote snapshot first and let independent workers fetch/analyze bars.
-        # This preserves concurrent brains while avoiding one extra REST call per symbol.
         preloaded_quotes = await self._bulk_quotes_if_available(symbols)
-
-        # Each symbol gets an independent analysis task. The semaphore bounds simultaneous
-        # market-data work so Nancy can react to co-occurring moves without flooding the feed.
         semaphore = asyncio.Semaphore(self.max_concurrency)
         per_symbol: list[list[Opportunity] | None] = [None] * len(symbols)
 
@@ -112,8 +133,6 @@ class MarketScanner:
                 except Exception:  # noqa: BLE001 - isolate one bad symbol from the full scan
                     per_symbol[index] = []
 
-        # TaskGroup gives structured concurrency: tasks run together and are all accounted for
-        # before aggregation. Scheduling continues immediately while earlier symbols are working.
         async with asyncio.TaskGroup() as task_group:
             for index, symbol in enumerate(symbols):
                 task_group.create_task(analyze(index, symbol), name=f"nancy-scan:{symbol}")
@@ -195,4 +214,5 @@ def build_default_scanner(market_data: MarketDataProvider, settings: Settings | 
         market_clock=MarketClock(settings),
         max_concurrency=settings.nancy_parallel_scan_workers,
         symbol_timeout_seconds=settings.nancy_symbol_analysis_timeout_seconds,
+        settings=settings,
     )
