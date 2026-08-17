@@ -21,6 +21,12 @@ from app.services.alpha_brain import AlphaIntelligenceBrain
 from app.services.market_clock import MarketClock
 from app.services.scanner import MarketScanner
 
+CATALYST_STRATEGIES = {
+    "earnings-momentum",
+    "catalyst-momentum",
+    "news-momentum",
+}
+
 
 class AlphaMarketScanner(MarketScanner):
     """MarketScanner with EV gating, setup learning, and verified catalyst enrichment."""
@@ -34,7 +40,95 @@ class AlphaMarketScanner(MarketScanner):
             return False
         if not bool(getattr(self.settings, "nancy_alpha_brain_enabled", True)):
             return True
+
+        # The composite/risk path owns the initial stop. Alpha may protect profits after
+        # entry, but it does not shrink a newly approved stop before the thesis is proven.
+        baseline_stop = opportunity.stop
         assessment = self.alpha.apply_assessment(opportunity)
+        if baseline_stop and opportunity.proposed_entry:
+            entry = float(opportunity.proposed_entry)
+            baseline_risk = abs(entry - baseline_stop)
+            if entry > 0 and baseline_risk > 0:
+                risk_pct = baseline_risk / entry
+                assessment.stop_price = round(baseline_stop, 2)
+                assessment.stop_distance_pct = round(risk_pct, 5)
+                assessment.partial_target_price = round(
+                    entry
+                    + baseline_risk
+                    * float(getattr(self.settings, "nancy_alpha_partial_profit_r", 1.5)),
+                    2,
+                )
+                assessment.runner_target_price = round(
+                    entry
+                    + baseline_risk
+                    * float(getattr(self.settings, "nancy_alpha_runner_target_r", 3.0)),
+                    2,
+                )
+                assessment.transaction_cost_r = round(
+                    (
+                        opportunity.quote.spread_pct
+                        + self.settings.nancy_paper_slippage_bps / 10_000
+                    )
+                    / risk_pct,
+                    4,
+                )
+                assessment.expected_value_r = round(
+                    assessment.win_probability * 1.9
+                    - (1 - assessment.win_probability)
+                    - assessment.transaction_cost_r,
+                    4,
+                )
+                opportunity.stop = assessment.stop_price
+                opportunity.targets = [
+                    assessment.partial_target_price,
+                    assessment.runner_target_price,
+                ]
+                opportunity.expected_slippage = assessment.transaction_cost_r
+
+        # Past-only strategy circuit breaker. It needs a meaningful sample and weak
+        # expectancy plus weak profit factor; one bad trade cannot disable a strategy.
+        strategy_stats = self.alpha.strategy_stats.get(opportunity.strategy)
+        strategy_suppressed = bool(
+            strategy_stats
+            and strategy_stats.sample_size >= 20
+            and strategy_stats.expectancy_r < -0.05
+            and strategy_stats.profit_factor < 0.90
+        )
+
+        # Intraday low-energy guard uses only bars visible at decision time. It applies
+        # to unstructured momentum/trend combinations, not VWAP/breakout or real catalyst
+        # setups, so Nancy avoids manufacturing momentum from quiet tape.
+        feature = self.alpha.features.get(opportunity.symbol, {})
+        catalyst = self.alpha.catalyst_context(
+            opportunity.symbol,
+            opportunity.direction,
+            opportunity.quote.timestamp,
+        )
+        low_energy = (
+            float(feature.get("atr_pct") or 0.0) <= 0.0025
+            and float(feature.get("volume_accel") or 1.0) < 1.10
+            and catalyst["aligned_score"] < 55
+        )
+        structured_setup = any(
+            token in opportunity.strategy for token in ("vwap", "breakout")
+        )
+        low_energy_block = low_energy and not structured_setup
+
+        assessment.allowed = bool(
+            assessment.allowed
+            and assessment.expected_value_r
+            >= float(getattr(self.settings, "nancy_alpha_min_expected_value_r", 0.08))
+            and not strategy_suppressed
+            and not low_energy_block
+        )
+        if strategy_suppressed:
+            assessment.reason = "learned negative strategy combination"
+        elif low_energy_block:
+            assessment.reason = "low-energy tape without structure or verified catalyst"
+        elif assessment.allowed:
+            assessment.reason = "positive expected value after baseline-risk calibration"
+
+        self.alpha.last_assessments[opportunity.symbol] = assessment
         return assessment.allowed
 
     async def scan_symbol(
@@ -78,14 +172,23 @@ class AlphaMarketScanner(MarketScanner):
         catalyst_threshold = int(
             getattr(self.settings, "nancy_alpha_min_directional_catalyst_score", 55)
         )
+        verified_signals = []
         for signal in signals:
             catalyst = self.alpha.catalyst_context(symbol, signal.direction, quote.timestamp)
             signal.metadata["catalyst_context"] = catalyst
-            signal.metadata["catalyst_adverse"] = catalyst["adverse_score"] >= catalyst_threshold
-            if catalyst["aligned_score"] >= catalyst_threshold:
+            signal.metadata["catalyst_adverse"] = (
+                catalyst["adverse_score"] >= catalyst_threshold
+            )
+            aligned = catalyst["aligned_score"] >= catalyst_threshold
+            if signal.strategy in CATALYST_STRATEGIES and not aligned:
+                # A strategy named earnings/news/catalyst must have a real, timestamped,
+                # verified public catalyst. Trend+volume alone is not a catalyst.
+                continue
+            if aligned:
                 signal.metadata["catalyst_verified"] = True
                 signal.metadata["catalyst_score"] = catalyst["aligned_score"]
                 signal.metadata["catalyst_headlines"] = catalyst["summaries"]
+            verified_signals.append(signal)
 
         provenance = InformationProvenance(
             source="market_data:alpaca_or_demo+public_catalyst_brain",
@@ -103,7 +206,7 @@ class AlphaMarketScanner(MarketScanner):
                 risk_meter,
                 bar_data_timestamp=bars[-1].timestamp if bars else quote.timestamp,
             )
-            for signal in signals
+            for signal in verified_signals
         ]
 
 
