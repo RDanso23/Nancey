@@ -27,6 +27,19 @@ class Settings(BaseSettings):
     nancy_high_conviction_enabled: bool = True
     nancy_parallel_scan_workers: int = 8
     nancy_symbol_analysis_timeout_seconds: float = 6.0
+
+    # Real-time WebSocket/event brain. Basic Alpaca equity streaming is limited to 30 symbols;
+    # Nancy stays inside that entitlement by default and fails closed to the existing REST path.
+    nancy_realtime_event_brain_enabled: bool = True
+    nancy_realtime_market_data_feed: Literal["iex", "sip"] = "iex"
+    nancy_realtime_symbol_limit: int = 30
+    nancy_realtime_event_queue_size: int = 1024
+    nancy_realtime_event_debounce_seconds: float = 1.0
+    nancy_realtime_spike_window_seconds: float = 15.0
+    nancy_realtime_spike_move_pct: float = 0.004
+    nancy_realtime_bar_volume_multiplier: float = 1.5
+    nancy_realtime_reconnect_max_seconds: float = 30.0
+
     nancy_normal_trades_per_day: int = 4
     nancy_max_trades_per_day: int = 6
     nancy_exceptional_trade_extension_enabled: bool = True
@@ -34,6 +47,17 @@ class Settings(BaseSettings):
     nancy_exceptional_min_score: int = 98
     nancy_exceptional_min_confirmations: int = 4
     nancy_exceptional_max_risk_meter: int = 20
+
+    # Profit objective is a research/optimization objective, never a forced-profit promise.
+    # Nancy increases selectivity rather than chasing losses when the objective is behind pace.
+    nancy_profit_objective_enabled: bool = True
+    nancy_monthly_profit_objective_usd: float = 1000.0
+    nancy_turbo_min_entry_score: int = 82
+    nancy_profit_quality_min_confirmations: int = 2
+    nancy_profit_quality_min_execution_score: int = 72
+    nancy_profit_quality_max_risk_meter: int = 45
+    nancy_profit_quality_min_signal_consensus: float = 0.67
+
     nancy_max_simultaneous_positions: int = 3
     nancy_max_portfolio_exposure_pct: float = 0.90
     nancy_max_position_concentration_pct: float = 0.38

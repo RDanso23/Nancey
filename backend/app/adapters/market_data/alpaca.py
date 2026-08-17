@@ -1,3 +1,4 @@
+from collections import deque
 from datetime import UTC, datetime, timedelta
 from math import sin
 
@@ -25,6 +26,8 @@ DEFAULT_SYMBOLS = [
 class AlpacaBasicProvider(MarketDataProvider):
     def __init__(self, settings: Settings):
         self.settings = settings
+        self._realtime_quotes: dict[str, Quote] = {}
+        self._realtime_bars: dict[str, deque[Bar]] = {}
 
     def _headers(self) -> dict[str, str] | None:
         if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
@@ -34,27 +37,84 @@ class AlpacaBasicProvider(MarketDataProvider):
             "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value(),
         }
 
+    @property
+    def realtime_stream_url(self) -> str:
+        feed = self.settings.nancy_realtime_market_data_feed
+        return f"wss://stream.data.alpaca.markets/v2/{feed}"
+
     async def capability(self) -> DataCapability:
+        realtime = self.settings.nancy_realtime_event_brain_enabled and self.settings.is_paper_configured
         return DataCapability(
             mode=MarketDataMode.BASIC,
             full_consolidated_equities=False,
             real_time_options=False,
             full_market_scanner=False,
             status_label="Active",
-            message="Basic data mode active. Whole-market and real-time options visibility are limited.",
+            message=(
+                "Basic IEX data with real-time WebSocket event cache active."
+                if realtime
+                else "Basic data mode active. Whole-market and real-time options visibility are limited."
+            ),
         )
 
     async def list_tradable_symbols(self) -> list[str]:
         return DEFAULT_SYMBOLS
 
-    async def get_quotes_bulk(self, symbols: list[str]) -> dict[str, Quote]:
-        """Fetch one latest-quote snapshot for many symbols when Alpaca credentials exist.
+    def update_realtime_quote(self, quote: Quote) -> None:
+        self._realtime_quotes[quote.symbol] = quote
 
-        Alpaca exposes a multi-symbol latest-quotes endpoint. Using it keeps Parallel Brain from
-        spending one REST request per symbol just to establish the same scan snapshot.
-        """
+    def realtime_quote_snapshot(self, symbol: str) -> Quote | None:
+        return self._realtime_quotes.get(symbol)
+
+    def update_realtime_trade(self, symbol: str, price: float, size: int, timestamp: datetime) -> None:
+        quote = self._realtime_quotes.get(symbol)
+        if quote is None or price <= 0:
+            return
+        quote.last = price
+        quote.volume = max(quote.volume + max(size, 0), quote.volume)
+        quote.timestamp = timestamp
+
+    def seed_realtime_bars(self, symbol: str, bars: list[Bar]) -> None:
+        bucket = deque(maxlen=240)
+        bucket.extend(bars[-240:])
+        self._realtime_bars[symbol] = bucket
+
+    def append_realtime_bar(self, bar: Bar) -> None:
+        bucket = self._realtime_bars.setdefault(bar.symbol, deque(maxlen=240))
+        if bucket and bucket[-1].timestamp == bar.timestamp:
+            bucket[-1] = bar
+        else:
+            bucket.append(bar)
+
+    def realtime_bar_count(self, symbol: str) -> int:
+        return len(self._realtime_bars.get(symbol, ()))
+
+    def realtime_bars_snapshot(self, symbol: str) -> list[Bar]:
+        return list(self._realtime_bars.get(symbol, ()))
+
+    def _fresh_realtime_quote(self, symbol: str) -> Quote | None:
+        quote = self._realtime_quotes.get(symbol)
+        if quote is None:
+            return None
+        age = (datetime.now(tz=UTC) - quote.timestamp.astimezone(UTC)).total_seconds()
+        if age > self.settings.nancy_paper_stale_quote_seconds:
+            return None
+        return quote
+
+    async def get_quotes_bulk(self, symbols: list[str]) -> dict[str, Quote]:
+        """Fetch one latest-quote snapshot for many symbols, preferring the WebSocket cache."""
         if not symbols:
             return {}
+
+        quotes = {
+            symbol: cached
+            for symbol in symbols
+            if (cached := self._fresh_realtime_quote(symbol)) is not None
+        }
+        missing = [symbol for symbol in symbols if symbol not in quotes]
+        if not missing:
+            return quotes
+
         headers = self._headers()
         if headers:
             try:
@@ -64,46 +124,84 @@ class AlpacaBasicProvider(MarketDataProvider):
                 ) as client:
                     response = await client.get(
                         "/v2/stocks/quotes/latest",
-                        params={"symbols": ",".join(symbols), "feed": "iex"},
+                        params={
+                            "symbols": ",".join(missing),
+                            "feed": self.settings.nancy_realtime_market_data_feed,
+                        },
                         headers=headers,
                     )
                     response.raise_for_status()
                     payload = response.json().get("quotes", {})
-                quotes: dict[str, Quote] = {}
-                for symbol in symbols:
+                for symbol in missing:
                     item = payload.get(symbol, {})
                     bid = float(item.get("bp") or 0)
                     ask = float(item.get("ap") or 0)
                     if bid and ask:
-                        quotes[symbol] = Quote(
+                        quote = Quote(
                             symbol=symbol,
                             bid=bid,
                             ask=ask,
-                            last=round((bid + ask) / 2, 2),
+                            last=round((bid + ask) / 2, 4),
                             volume=250_000,
                             avg_volume=500_000,
                             timestamp=self._parse_market_timestamp(item.get("t")),
                         )
-                if quotes:
-                    return quotes
+                        quotes[symbol] = quote
+                        self.update_realtime_quote(quote)
             except httpx.HTTPError:
                 pass
-        return {symbol: self._demo_quote(symbol) for symbol in symbols}
+
+        for symbol in missing:
+            quotes.setdefault(symbol, self._demo_quote(symbol))
+        return quotes
 
     async def get_quote(self, symbol: str) -> Quote:
+        cached = self._fresh_realtime_quote(symbol)
+        if cached is not None:
+            return cached
         quotes = await self.get_quotes_bulk([symbol])
         return quotes.get(symbol, self._demo_quote(symbol))
 
     async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
+        cached = list(self._realtime_bars.get(symbol, ()))
+        if timeframe == "1Min" and len(cached) >= limit:
+            return cached[-limit:]
+
+        bars = await self._get_bars_rest(symbol, timeframe=timeframe, limit=limit)
+        if bars:
+            if timeframe == "1Min":
+                combined = bars + [
+                    bar
+                    for bar in cached
+                    if not bars or bar.timestamp > bars[-1].timestamp
+                ]
+                self.seed_realtime_bars(symbol, combined)
+                return list(self._realtime_bars[symbol])[-limit:]
+            return bars
+        if cached:
+            return cached[-limit:]
+        return self._demo_bars(symbol, limit)
+
+    async def _get_bars_rest(
+        self,
+        symbol: str,
+        timeframe: str = "1Min",
+        limit: int = 60,
+    ) -> list[Bar]:
         headers = self._headers()
         if headers:
             try:
                 async with httpx.AsyncClient(
-                    base_url=self.settings.alpaca_market_data_base_url, timeout=8
+                    base_url=self.settings.alpaca_market_data_base_url,
+                    timeout=8,
                 ) as client:
                     response = await client.get(
                         f"/v2/stocks/{symbol}/bars",
-                        params={"timeframe": timeframe, "limit": limit, "feed": "iex"},
+                        params={
+                            "timeframe": timeframe,
+                            "limit": limit,
+                            "feed": self.settings.nancy_realtime_market_data_feed,
+                        },
                         headers=headers,
                     )
                     response.raise_for_status()
@@ -112,7 +210,7 @@ class AlpacaBasicProvider(MarketDataProvider):
                         return [
                             Bar(
                                 symbol=symbol,
-                                timestamp=datetime.fromisoformat(item["t"]),
+                                timestamp=self._parse_market_timestamp(item["t"]),
                                 open=float(item["o"]),
                                 high=float(item["h"]),
                                 low=float(item["l"]),
@@ -123,7 +221,7 @@ class AlpacaBasicProvider(MarketDataProvider):
                         ]
             except httpx.HTTPError:
                 pass
-        return self._demo_bars(symbol, limit)
+        return []
 
     async def entitlement_test(self) -> DataCapability:
         return await self.capability()
@@ -191,7 +289,10 @@ class AlpacaFullMarketProvider(AlpacaBasicProvider):
         headers = self._headers()
         if headers:
             try:
-                async with httpx.AsyncClient(base_url=self.settings.alpaca_paper_base_url, timeout=15) as client:
+                async with httpx.AsyncClient(
+                    base_url=self.settings.alpaca_paper_base_url,
+                    timeout=15,
+                ) as client:
                     response = await client.get(
                         "/v2/assets",
                         params={"status": "active", "asset_class": "us_equity"},
@@ -218,7 +319,10 @@ class AlpacaFullMarketProvider(AlpacaBasicProvider):
                 message="Alpaca credentials are required before entitlement testing.",
             )
         try:
-            async with httpx.AsyncClient(base_url=self.settings.alpaca_market_data_base_url, timeout=10) as client:
+            async with httpx.AsyncClient(
+                base_url=self.settings.alpaca_market_data_base_url,
+                timeout=10,
+            ) as client:
                 equities = await client.get("/v2/stocks/SPY/quotes/latest", headers=headers)
                 options = await client.get("/v1beta1/options/snapshots/SPY", headers=headers)
             return DataCapability(
