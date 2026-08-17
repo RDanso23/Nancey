@@ -42,15 +42,16 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
     @staticmethod
     def _missing_market_data_quality(session_date, exc: RuntimeError) -> DataQualityReport:
         """Record an upstream historical-data hole without inventing replacement prices."""
+        note = (
+            f"Historical market data unavailable for {session_date.isoformat()}: {exc}. "
+            f"No demo or synthetic fallback was used."
+        )
         return DataQualityReport(
             real_historical_data=True,
             missing_bars=1,
             data_gaps=1,
             invalid=True,
-            notes=[
-                f"Historical market data unavailable for {session_date.isoformat()}: {exc}. "
-                "No demo or synthetic fallback was used."
-            ],
+            notes=[note],
         )
 
     async def run_blind_historical(
