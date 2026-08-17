@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     nancy_redis_url: str = "redis://localhost:6379/0"
     nancy_trading_mode: Literal["paper", "live"] = "paper"
     nancy_market_data_mode: Literal["basic", "full_market"] = "basic"
+    nancy_paper_market_data_source: Literal["demo", "alpaca"] = "demo"
     nancy_replay_historical_source: Literal["demo", "alpaca"] = "demo"
     nancy_replay_alpaca_feed: Literal["iex", "sip"] = "iex"
     nancy_replay_modeled_spread_bps: float = 10.0
@@ -26,6 +27,8 @@ class Settings(BaseSettings):
     nancy_turbo_enabled: bool = True
     nancy_high_conviction_enabled: bool = True
     nancy_max_trades_per_day: int = 4
+    nancy_exceptional_max_trades_per_day: int = 8
+    nancy_exceptional_trade_min_expected_reward: float = 500.0
     nancy_max_simultaneous_positions: int = 3
     nancy_max_portfolio_exposure_pct: float = 0.90
     nancy_max_position_concentration_pct: float = 0.38
