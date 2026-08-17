@@ -254,9 +254,10 @@ class HistoricalReplayProvider(MarketDataProvider):
         async with self._alpaca_load_lock:
             if self._alpaca_initialized:
                 return
-            if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
+            if not self.settings.is_paper_configured:
                 raise RuntimeError(
-                    "Real historical replay requires ALPACA_PAPER_API_KEY and ALPACA_PAPER_SECRET_KEY; demo fallback is disabled."
+                    "Real historical replay requires nonblank ALPACA_PAPER_API_KEY and "
+                    "ALPACA_PAPER_SECRET_KEY; demo fallback is disabled."
                 )
             self._bars_by_symbol = {symbol: [] for symbol in DEFAULT_SYMBOLS}
             bounds = self.session_bounds()
@@ -265,8 +266,8 @@ class HistoricalReplayProvider(MarketDataProvider):
                 return
             open_utc, close_utc = bounds
             headers = {
-                "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value(),
-                "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value(),
+                "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value().strip(),
+                "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value().strip(),
             }
             params: dict[str, str | int] = {
                 "symbols": ",".join(DEFAULT_SYMBOLS),
@@ -289,7 +290,12 @@ class HistoricalReplayProvider(MarketDataProvider):
                     request_params = dict(params)
                     if page_token:
                         request_params["page_token"] = page_token
-                    response = await client.get("/v2/stocks/bars", params=request_params, headers=headers)
+                    response = await self._get_with_rate_limit_retry(
+                        client,
+                        "/v2/stocks/bars",
+                        params=request_params,
+                        headers=headers,
+                    )
                     try:
                         response.raise_for_status()
                     except httpx.HTTPStatusError as exc:
@@ -337,6 +343,29 @@ class HistoricalReplayProvider(MarketDataProvider):
                     "Alpaca returned no bars for these symbols on this session: " + ", ".join(sorted(missing))
                 )
             self._alpaca_initialized = True
+
+    async def _get_with_rate_limit_retry(
+        self,
+        client: httpx.AsyncClient,
+        path: str,
+        *,
+        params: dict[str, str | int],
+        headers: dict[str, str],
+        max_attempts: int = 7,
+    ) -> httpx.Response:
+        response: httpx.Response | None = None
+        for attempt in range(max_attempts):
+            response = await client.get(path, params=params, headers=headers)
+            if response.status_code != 429 or attempt == max_attempts - 1:
+                return response
+            retry_after = response.headers.get("Retry-After")
+            try:
+                delay = float(retry_after) if retry_after is not None else min(2**attempt, 20)
+            except ValueError:
+                delay = min(2**attempt, 20)
+            await asyncio.sleep(max(0.0, min(delay, 60.0)))
+        assert response is not None
+        return response
 
     def _as_utc(self, value: datetime) -> datetime:
         if value.tzinfo is None:
