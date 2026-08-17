@@ -17,8 +17,10 @@ from app.domain.schemas import (
 )
 from app.domain.validation import BlindValidationEngine
 from app.persistence.journal import JournalRepository
-from app.services.alpha_brain import AlphaIntelligenceBrain
-from app.services.alpha_calibration import CalibratedAlphaReplayTrader
+from app.services.alpha_calibration import (
+    CalibratedAlphaReplayTrader,
+    ShadowLearningAlphaBrain,
+)
 from app.services.replay_session import ReplayPracticeTrader
 
 
@@ -61,7 +63,7 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         data_provider = (
             "full_market_historical_unavailable"
             if request.data_mode == MarketDataMode.FULL_MARKET
-            else "alpha_calibrated_historical_replay"
+            else "alpha_calibrated_shadow_historical_replay"
         )
         config = self.config_freezer.freeze(
             starting_balance=request.starting_balance,
@@ -84,10 +86,14 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         calibration_assessments = 0
         calibration_passes = 0
         calibration_rejections: Counter[str] = Counter()
+        shadow_registered = 0
+        shadow_settled = 0
+        shadow_dropped = 0
 
         # A new brain is created once per chronological run. It is never preloaded with
-        # future replay results; completed trades are learned only after they close.
-        alpha = AlphaIntelligenceBrain(self.settings)
+        # future replay results. Executed and shadow outcomes are learned only after they
+        # occur or mature in simulated time.
+        alpha = ShadowLearningAlphaBrain(self.settings)
 
         for session_date in sessions:
             trader = SequentialAlphaReplayTrader(
@@ -127,6 +133,11 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
                 calibration_assessments += int(calibration.get("assessments", 0))
                 calibration_passes += int(calibration.get("passes", 0))
                 calibration_rejections.update(calibration.get("rejections_by_reason", {}))
+                shadow = calibration.get("shadow", {})
+                if isinstance(shadow, dict):
+                    shadow_registered += int(shadow.get("registered", 0))
+                    shadow_settled += int(shadow.get("settled", 0))
+                    shadow_dropped += int(shadow.get("dropped", 0))
 
             final_status = await trader.get_status()
             simulated_end = final_status.simulated_clock or simulated_end
@@ -174,9 +185,9 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
 
         combined_quality = self.data_quality.combine(quality_reports)
         combined_quality.notes.append(
-            "Alpha historical replay uses sequential past-only setup learning and a frozen "
-            "conservative EV calibration; real-time news/SEC event latency is not reproduced "
-            "by bar-only replay."
+            "Alpha historical replay uses sequential past-only executed-trade and matured "
+            "shadow learning with a frozen conservative EV calibration; real-time news/SEC "
+            "event latency is not reproduced by bar-only replay."
         )
         if request.data_mode == MarketDataMode.FULL_MARKET:
             combined_quality.notes.append(
@@ -216,7 +227,7 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         )
         self.last_alpha_status = alpha.status()
         self.last_alpha_status["calibration"] = {
-            "model_version": "alpha-calibrated-v2",
+            "model_version": "alpha-calibrated-v2-shadow",
             "assessments": calibration_assessments,
             "passes": calibration_passes,
             "rejections": sum(calibration_rejections.values()),
@@ -224,6 +235,12 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
             "effective_reward_r": self.settings.nancy_alpha_calibrated_effective_reward_r,
             "min_win_probability": self.settings.nancy_alpha_calibrated_min_win_probability,
             "min_expected_value_r": self.settings.nancy_alpha_calibrated_min_expected_value_r,
+            "shadow": {
+                "registered": shadow_registered,
+                "settled": shadow_settled,
+                "dropped": shadow_dropped,
+                "outcomes_recorded": alpha.shadow_outcomes_recorded,
+            },
         }
         result = ValidationRunResult(
             run_id=__import__("uuid").uuid4().hex,
