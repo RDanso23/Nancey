@@ -63,6 +63,9 @@ class AlpacaBasicProvider(MarketDataProvider):
     def update_realtime_quote(self, quote: Quote) -> None:
         self._realtime_quotes[quote.symbol] = quote
 
+    def realtime_quote_snapshot(self, symbol: str) -> Quote | None:
+        return self._realtime_quotes.get(symbol)
+
     def update_realtime_trade(self, symbol: str, price: float, size: int, timestamp: datetime) -> None:
         quote = self._realtime_quotes.get(symbol)
         if quote is None or price <= 0:
@@ -85,6 +88,9 @@ class AlpacaBasicProvider(MarketDataProvider):
 
     def realtime_bar_count(self, symbol: str) -> int:
         return len(self._realtime_bars.get(symbol, ()))
+
+    def realtime_bars_snapshot(self, symbol: str) -> list[Bar]:
+        return list(self._realtime_bars.get(symbol, ()))
 
     def _fresh_realtime_quote(self, symbol: str) -> Quote | None:
         quote = self._realtime_quotes.get(symbol)
@@ -223,7 +229,7 @@ class AlpacaBasicProvider(MarketDataProvider):
     def _parse_market_timestamp(self, value: str | None) -> datetime:
         if not value:
             return datetime.now(tz=UTC)
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=UTC)
         return parsed
