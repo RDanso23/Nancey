@@ -47,30 +47,52 @@ class AlpacaBasicProvider(MarketDataProvider):
     async def list_tradable_symbols(self) -> list[str]:
         return DEFAULT_SYMBOLS
 
-    async def get_quote(self, symbol: str) -> Quote:
+    async def get_quotes_bulk(self, symbols: list[str]) -> dict[str, Quote]:
+        """Fetch one latest-quote snapshot for many symbols when Alpaca credentials exist.
+
+        Alpaca exposes a multi-symbol latest-quotes endpoint. Using it keeps Parallel Brain from
+        spending one REST request per symbol just to establish the same scan snapshot.
+        """
+        if not symbols:
+            return {}
         headers = self._headers()
         if headers:
             try:
                 async with httpx.AsyncClient(
-                    base_url=self.settings.alpaca_market_data_base_url, timeout=8
+                    base_url=self.settings.alpaca_market_data_base_url,
+                    timeout=8,
                 ) as client:
-                    response = await client.get(f"/v2/stocks/{symbol}/quotes/latest", headers=headers)
+                    response = await client.get(
+                        "/v2/stocks/quotes/latest",
+                        params={"symbols": ",".join(symbols), "feed": "iex"},
+                        headers=headers,
+                    )
                     response.raise_for_status()
-                    quote = response.json().get("quote", {})
-                    bid = float(quote.get("bp") or 0)
-                    ask = float(quote.get("ap") or 0)
+                    payload = response.json().get("quotes", {})
+                quotes: dict[str, Quote] = {}
+                for symbol in symbols:
+                    item = payload.get(symbol, {})
+                    bid = float(item.get("bp") or 0)
+                    ask = float(item.get("ap") or 0)
                     if bid and ask:
-                        return Quote(
+                        quotes[symbol] = Quote(
                             symbol=symbol,
                             bid=bid,
                             ask=ask,
                             last=round((bid + ask) / 2, 2),
                             volume=250_000,
                             avg_volume=500_000,
+                            timestamp=self._parse_market_timestamp(item.get("t")),
                         )
+                if quotes:
+                    return quotes
             except httpx.HTTPError:
                 pass
-        return self._demo_quote(symbol)
+        return {symbol: self._demo_quote(symbol) for symbol in symbols}
+
+    async def get_quote(self, symbol: str) -> Quote:
+        quotes = await self.get_quotes_bulk([symbol])
+        return quotes.get(symbol, self._demo_quote(symbol))
 
     async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
         headers = self._headers()
@@ -105,6 +127,14 @@ class AlpacaBasicProvider(MarketDataProvider):
 
     async def entitlement_test(self) -> DataCapability:
         return await self.capability()
+
+    def _parse_market_timestamp(self, value: str | None) -> datetime:
+        if not value:
+            return datetime.now(tz=UTC)
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed
 
     def _demo_quote(self, symbol: str) -> Quote:
         base = 100 + (sum(ord(c) for c in symbol) % 250)
