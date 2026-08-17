@@ -171,7 +171,6 @@ class HistoricalReplayProvider(MarketDataProvider):
             raise RuntimeError("Historical execution quote requires Alpaca credentials")
         start = current - timedelta(seconds=self.settings.nancy_replay_execution_quote_lookback_seconds)
         params: dict[str, str | int] = {
-            "symbols": symbol,
             "start": start.isoformat(),
             "end": current.isoformat(),
             "feed": self.settings.nancy_replay_alpaca_feed,
@@ -184,7 +183,12 @@ class HistoricalReplayProvider(MarketDataProvider):
                 timeout=15,
                 transport=self._transport,
             ) as client:
-                response = await alpaca_request_gate.get(client, "/v2/stocks/quotes", params=params, headers=headers)
+                response = await alpaca_request_gate.get(
+                    client,
+                    f"/v2/stocks/{symbol}/quotes",
+                    params=params,
+                    headers=headers,
+                )
                 response.raise_for_status()
                 payload = response.json()
         except httpx.HTTPError as exc:
@@ -194,9 +198,11 @@ class HistoricalReplayProvider(MarketDataProvider):
                 ) from exc
             return await self.get_quote(symbol)
 
-        quotes = (payload.get("quotes") or {}).get(symbol) or []
+        quotes = payload.get("quotes") or []
         if not isinstance(quotes, list):
-            quotes = []
+            raise TypeError(
+                f"Alpaca single-symbol historical quote response for {symbol} had an unexpected format"
+            )
         selected: tuple[datetime, float, float] | None = None
         for item in quotes:
             try:
