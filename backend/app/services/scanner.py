@@ -99,9 +99,7 @@ class MarketScanner:
             return False
         if opportunity.risk_meter > self.settings.nancy_profit_quality_max_risk_meter:
             return False
-        if opportunity.conflicting_signals:
-            return False
-        return True
+        return not opportunity.conflicting_signals
 
     async def scan_raw(
         self,
