@@ -3,8 +3,9 @@ from datetime import UTC, datetime, timedelta
 from app.config import Settings
 from app.domain.enums import JournalDecision, SignalDirection
 from app.domain.schemas import Bar, ManagedPosition, Quote, TradeJournalEntry
-from app.services.alpha_brain import AlphaIntelligenceBrain
+from app.services.alpha_brain import AlphaIntelligenceBrain, SetupStats
 from app.services.alpha_realtime import AlphaRealtimeEventBrain
+from app.services.alpha_scanner import AlphaMarketScanner
 
 
 def quote(symbol: str = "NVDA", last: float = 100.0) -> Quote:
@@ -148,3 +149,66 @@ def test_sec_timestamp_parser_accepts_edgar_compact_timestamp() -> None:
     assert parsed.tzinfo is not None
     assert parsed.year == 2026
     assert parsed.month == 8
+
+
+def test_true_relative_strength_requires_stock_to_beat_spy_qqq() -> None:
+    scanner = object.__new__(AlphaMarketScanner)
+    scanner.settings = Settings()
+    scanner._benchmark_context = {
+        "available": True,
+        "return_5m": 0.001,
+        "return_15m": 0.002,
+        "spy_15m": 0.0015,
+        "qqq_15m": 0.0025,
+    }
+    strong = scanner._true_relative_strength(bars(start=100.0))
+    assert strong["available"] is True
+    assert strong["relative_5m"] > 0
+    assert strong["relative_15m"] > 0.001
+    assert strong["passes"] is True
+
+    scanner._benchmark_context["return_5m"] = 0.02
+    scanner._benchmark_context["return_15m"] = 0.03
+    weak = scanner._true_relative_strength(bars(start=100.0))
+    assert weak["passes"] is False
+
+
+def test_true_relative_strength_fails_closed_without_benchmark() -> None:
+    scanner = object.__new__(AlphaMarketScanner)
+    scanner.settings = Settings()
+    scanner._benchmark_context = {
+        "available": False,
+        "return_5m": 0.0,
+        "return_15m": 0.0,
+        "spy_15m": 0.0,
+        "qqq_15m": 0.0,
+    }
+    context = scanner._true_relative_strength(bars())
+    assert context["available"] is False
+    assert context["passes"] is False
+
+
+def test_catastrophic_strategy_is_suppressed_after_eight_past_trades() -> None:
+    scanner = object.__new__(AlphaMarketScanner)
+    scanner.alpha = AlphaIntelligenceBrain(Settings())
+    scanner.alpha.strategy_stats["relative_strength, trend, vwap"] = SetupStats(
+        sample_size=8,
+        wins=1,
+        sum_r=-1.6,
+        gross_win_r=0.1,
+        gross_loss_r=1.7,
+    )
+    assert scanner._strategy_is_suppressed("relative_strength, trend, vwap") is True
+
+
+def test_small_or_mixed_sample_does_not_trigger_fast_suppression() -> None:
+    scanner = object.__new__(AlphaMarketScanner)
+    scanner.alpha = AlphaIntelligenceBrain(Settings())
+    scanner.alpha.strategy_stats["relative_strength, trend, vwap"] = SetupStats(
+        sample_size=7,
+        wins=3,
+        sum_r=-0.8,
+        gross_win_r=0.8,
+        gross_loss_r=1.6,
+    )
+    assert scanner._strategy_is_suppressed("relative_strength, trend, vwap") is False
