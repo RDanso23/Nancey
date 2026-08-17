@@ -35,3 +35,12 @@ This pass separates correctness from profitability and keeps live trading locked
 - The research workflow requests historical SIP, which is consolidated across US exchanges; it fails closed if Alpaca denies the request.
 - Historical bid/ask replay remains modeled until an efficient point-in-time historical-quote cache is implemented.
 - The Alpaca Trading-API broker adapter now understands Alpaca order states and stop/stop-limit fields, but NancyRuntime still intentionally uses the local simulated PaperBroker until asynchronous fill and restart reconciliation are completed end-to-end.
+
+## Signal-score and risk-budget integrity
+
+- Raw strategy detector confidence is kept separate from market-quality inputs. `Opportunity.score` now represents detector confidence; trend, chart, catalyst, execution, volume and risk are blended once at the composite layer instead of being folded into the raw score and counted again.
+- The trend engine uses normalized slope, higher-high/higher-low ratios, directional consistency, price location and volume expansion instead of raw counts that grow with the number of bars.
+- Relative strength is point-in-time excess return versus SPY on the same visible timeframe, not a renamed absolute trend score.
+- Normal planned stop-risk is 1.5% of equity per trade, Turbo is 2.5%, and High Conviction is capped at 5%. All simultaneous positions share a 6% open-stop-risk budget.
+- New planned stop-risk is additionally limited to half of the remaining daily hard-loss capacity. The daily hard-loss threshold remains 7%; the new budgets are intentionally below it so one ordinary stop cannot consume the entire daily loss allowance.
+- Total portfolio exposure, individual-position concentration, sector concentration, open stop-risk, buying power, drawdown and signal conflict remain separate blockers. No risk limit is relaxed to force profitability.
