@@ -36,7 +36,6 @@ jobs:
         run: |
           if [[ -n "$ALPACA_PAPER_API_KEY" && -n "$ALPACA_PAPER_SECRET_KEY" ]]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "Alpaca credentials are configured; real historical replay will run."
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "REAL_REPLAY_SKIPPED=GitHub secrets ALPACA_PAPER_API_KEY / ALPACA_PAPER_SECRET_KEY are not configured."
@@ -64,7 +63,6 @@ jobs:
           python - <<'PY'
           import asyncio
           from datetime import date
-
           from app.adapters.market_data.replay import HistoricalReplayProvider
           from app.config import Settings
 
@@ -74,12 +72,12 @@ jobs:
               bars = await provider.get_bars("SPY", limit=5)
               if not bars:
                   raise RuntimeError("No real SPY bars returned by Alpaca")
-              print(f"REAL_BAR_CHECK=source:{provider.historical_data_source},bars:{len(bars)},last:{bars[-1].timestamp.isoformat()}")
+              print(f"REAL_BAR_CHECK=source:{provider.historical_data_source},bars:{len(bars)}")
 
           asyncio.run(main())
           PY
 
-      - name: Run Aug 10-14 profit-quality comparison replay
+      - name: Benchmark profit-quality presets on Aug 10-14
         if: steps.credentials.outputs.available == 'true'
         run: |
           python - <<'PY'
@@ -92,8 +90,41 @@ jobs:
           from app.domain.validation import BlindValidationEngine
           from app.persistence.journal import JournalRepository
 
-          async def main():
-              settings = Settings(nancy_paper_slippage_bps=8)
+          PRESETS = [
+              ("strict_82_2_72_45", dict(
+                  nancy_turbo_min_entry_score=82,
+                  nancy_profit_quality_min_confirmations=2,
+                  nancy_profit_quality_min_execution_score=72,
+                  nancy_profit_quality_max_risk_meter=45,
+              )),
+              ("balanced_80_2_70_50", dict(
+                  nancy_turbo_min_entry_score=80,
+                  nancy_profit_quality_min_confirmations=2,
+                  nancy_profit_quality_min_execution_score=70,
+                  nancy_profit_quality_max_risk_meter=50,
+              )),
+              ("balanced_78_2_68_50", dict(
+                  nancy_turbo_min_entry_score=78,
+                  nancy_profit_quality_min_confirmations=2,
+                  nancy_profit_quality_min_execution_score=68,
+                  nancy_profit_quality_max_risk_meter=50,
+              )),
+              ("score_82_one_confirm", dict(
+                  nancy_turbo_min_entry_score=82,
+                  nancy_profit_quality_min_confirmations=1,
+                  nancy_profit_quality_min_execution_score=72,
+                  nancy_profit_quality_max_risk_meter=45,
+              )),
+              ("moderate_76_2_68_55", dict(
+                  nancy_turbo_min_entry_score=76,
+                  nancy_profit_quality_min_confirmations=2,
+                  nancy_profit_quality_min_execution_score=68,
+                  nancy_profit_quality_max_risk_meter=55,
+              )),
+          ]
+
+          async def run_preset(name, overrides):
+              settings = Settings(nancy_paper_slippage_bps=8, **overrides)
               result = await BlindValidationEngine(settings, JournalRepository()).run_blind_historical(
                   ValidationRunRequest(
                       start_date=date(2026, 8, 10),
@@ -101,40 +132,40 @@ jobs:
                       starting_balance=2000,
                       official=False,
                       tick_minutes=15,
-                      label="Realtime event brain profit-quality Aug 10-14 comparison replay",
+                      label=f"Profit-quality preset {name}",
                   )
               )
-              metrics = result.metrics
+              m = result.metrics
               payload = {
-                  "status": result.status.value,
-                  "start_date": result.start_date.isoformat(),
-                  "end_date": result.end_date.isoformat(),
-                  "sessions": len(result.daily_results),
-                  "starting_balance": metrics.starting_balance,
-                  "ending_balance": metrics.ending_balance,
-                  "net_pnl": metrics.net_pnl,
-                  "return_pct": metrics.return_pct,
-                  "total_trades": metrics.total_trades,
-                  "winning_trades": metrics.winning_trades,
-                  "losing_trades": metrics.losing_trades,
-                  "win_rate": metrics.win_rate,
-                  "expectancy_per_trade": metrics.expectancy_per_trade,
-                  "profit_factor": metrics.profit_factor,
-                  "maximum_drawdown": metrics.maximum_drawdown,
-                  "maximum_drawdown_pct": metrics.maximum_drawdown_pct,
-                  "rejected_opportunities": metrics.rejected_opportunities,
-                  "high_conviction": metrics.high_conviction_performance,
-                  "normal_turbo": metrics.normal_turbo_performance,
-                  "strategy_pnl": metrics.performance_by_strategy,
-                  "regime_pnl": metrics.performance_by_market_regime,
-                  "metrics_reconciled": result.data_quality.metrics_reconciled,
-                  "reconciliation_error": result.data_quality.reconciliation_error,
+                  "preset": name,
+                  "ending_balance": m.ending_balance,
+                  "net_pnl": m.net_pnl,
+                  "return_pct": m.return_pct,
+                  "total_trades": m.total_trades,
+                  "winning_trades": m.winning_trades,
+                  "losing_trades": m.losing_trades,
+                  "win_rate": m.win_rate,
+                  "expectancy_per_trade": m.expectancy_per_trade,
+                  "profit_factor": m.profit_factor,
+                  "maximum_drawdown": m.maximum_drawdown,
+                  "maximum_drawdown_pct": m.maximum_drawdown_pct,
+                  "rejected_opportunities": m.rejected_opportunities,
                   "real_historical_data": result.data_quality.real_historical_data,
-                  "data_quality_notes": result.data_quality.notes,
-                  "modeling_substitutions": result.data_quality.substitutions_modeling,
-                  "failure_reasons": result.failure_reasons,
+                  "metrics_reconciled": result.data_quality.metrics_reconciled,
               }
-              print("NANCY_REAL_HISTORICAL_REPLAY=" + json.dumps(payload, sort_keys=True))
+              print("NANCY_PRESET_RESULT=" + json.dumps(payload, sort_keys=True))
+              return payload
+
+          async def main():
+              results = []
+              for name, overrides in PRESETS:
+                  results.append(await run_preset(name, overrides))
+              ranked = sorted(
+                  results,
+                  key=lambda x: (x["expectancy_per_trade"], x["net_pnl"], -x["maximum_drawdown"]),
+                  reverse=True,
+              )
+              print("NANCY_PRESET_BEST=" + json.dumps(ranked[0], sort_keys=True))
 
           asyncio.run(main())
           PY
