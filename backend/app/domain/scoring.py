@@ -14,6 +14,27 @@ class OpportunityScorer:
     def __init__(self, provenance_engine: InformationProvenanceEngine):
         self.provenance_engine = provenance_engine
 
+    def _verified_catalyst_score(
+        self,
+        signal: StrategySignal,
+        provenance: InformationProvenance,
+    ) -> int:
+        """Only explicit, verified public catalyst evidence may contribute a catalyst score.
+
+        Generic market-data provenance/reliability is deliberately not treated as a catalyst.
+        Future news/earnings/filing adapters can attach `catalyst_verified=True` and a
+        numeric `catalyst_score` in signal.metadata after timestamp/public-status checks.
+        """
+        if provenance.public_status != InformationStatus.PUBLIC or provenance.possible_mnpi:
+            return 0
+        if not signal.metadata.get("catalyst_verified", False):
+            return 0
+        try:
+            score = float(signal.metadata.get("catalyst_score", 0))
+        except (TypeError, ValueError):
+            return 0
+        return max(0, min(100, int(round(score))))
+
     def score(
         self,
         signal: StrategySignal,
@@ -25,17 +46,13 @@ class OpportunityScorer:
         bar_data_timestamp=None,
     ) -> Opportunity:
         reviewed = self.provenance_engine.evaluate(provenance)
-        catalyst_weight = self.provenance_engine.trading_weight(reviewed)
-        catalyst_score = int(catalyst_weight * 100)
+        catalyst_score = self._verified_catalyst_score(signal, reviewed)
         liquidity_score = 100
         if quote.spread_pct > 0.01:
             liquidity_score -= 25
         if quote.relative_volume < 1:
             liquidity_score -= 15
         execution_score = max(0, min(100, liquidity_score))
-
-        if reviewed.public_status != InformationStatus.PUBLIC:
-            catalyst_score = 0
 
         directional_bonus = 0
         if signal.direction in {SignalDirection.LONG, SignalDirection.LONG_CALL} and trend.score >= 65:
@@ -58,6 +75,7 @@ class OpportunityScorer:
             score >= 97
             and trend.score >= 95
             and chart.confirmation == "STRONG"
+            and catalyst_score >= 60
             and execution_score >= 90
             and risk_meter <= 24
             and reviewed.public_status == InformationStatus.PUBLIC
