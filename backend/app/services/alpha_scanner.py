@@ -28,6 +28,7 @@ CATALYST_STRATEGIES = {
     "news-momentum",
 }
 BENCHMARK_SYMBOLS = ("SPY", "QQQ")
+CONTINUATION_FAMILIES = {"momentum", "breakout", "trend", "relative_strength"}
 
 
 class AlphaMarketScanner(MarketScanner):
@@ -126,6 +127,41 @@ class AlphaMarketScanner(MarketScanner):
             "passes": relative_5 >= min_5 and relative_15 >= min_15,
         }
 
+    def _continuation_context_pass(
+        self,
+        tokens: set[str],
+        feature: dict[str, float | str | bool | None],
+        has_verified_catalyst: bool,
+    ) -> bool:
+        """Require benchmark outperformance for continuation; be stricter in broad selloffs."""
+        if not (tokens & CONTINUATION_FAMILIES):
+            return True
+        if not bool(feature.get("benchmark_available")):
+            return False
+        relative_5 = float(feature.get("relative_strength_5m") or 0.0)
+        relative_15 = float(feature.get("relative_strength_15m") or 0.0)
+        min_5 = float(getattr(self.settings, "nancy_alpha_relative_strength_min_5m", 0.0))
+        min_15 = float(
+            getattr(self.settings, "nancy_alpha_relative_strength_min_15m", 0.001)
+        )
+        if relative_5 < min_5 or relative_15 < min_15:
+            return False
+
+        headwind = float(
+            getattr(self.settings, "nancy_alpha_benchmark_headwind_15m", -0.002)
+        )
+        broad_selloff = (
+            float(feature.get("spy_return_15m") or 0.0) <= headwind
+            and float(feature.get("qqq_return_15m") or 0.0) <= headwind
+        )
+        if not broad_selloff or has_verified_catalyst:
+            return True
+
+        strong_rs = float(
+            getattr(self.settings, "nancy_alpha_headwind_relative_strength_15m", 0.003)
+        )
+        return "breakout" in tokens and relative_15 >= strong_rs
+
     def _strategy_is_suppressed(self, strategy: str) -> bool:
         """Two-stage past-only circuit breaker for demonstrably negative strategies."""
         stats = self.alpha.strategy_stats.get(strategy)
@@ -201,13 +237,17 @@ class AlphaMarketScanner(MarketScanner):
         tokens = {part.strip() for part in opportunity.strategy.split(",") if part.strip()}
         has_structure = "vwap" in tokens or "breakout" in tokens
         has_verified_catalyst = catalyst["aligned_score"] >= 55
+        continuation_context_pass = self._continuation_context_pass(
+            tokens,
+            feature,
+            has_verified_catalyst,
+        )
 
         unstructured_momentum = (
             "momentum" in tokens
             and not has_structure
             and not has_verified_catalyst
         )
-
         low_energy = (
             float(feature.get("atr_pct") or 0.0) <= 0.0025
             and float(feature.get("volume_accel") or 1.0) < 1.10
@@ -220,11 +260,16 @@ class AlphaMarketScanner(MarketScanner):
             and assessment.expected_value_r
             >= float(getattr(self.settings, "nancy_alpha_min_expected_value_r", 0.08))
             and not strategy_suppressed
+            and continuation_context_pass
             and not unstructured_momentum
             and not low_energy_block
         )
         if strategy_suppressed:
             assessment.reason = "past-only circuit breaker suppressed negative strategy"
+        elif not continuation_context_pass:
+            assessment.reason = (
+                "continuation lacks true SPY/QQQ relative strength or sufficient selloff edge"
+            )
         elif unstructured_momentum:
             assessment.reason = (
                 "momentum requires VWAP, breakout structure, or verified public catalyst"
@@ -276,8 +321,11 @@ class AlphaMarketScanner(MarketScanner):
         true_rs = self._true_relative_strength(bars)
         self.alpha.features[symbol].update(
             {
+                "benchmark_available": bool(true_rs["available"]),
                 "benchmark_return_5m": float(true_rs["benchmark_5m"]),
                 "benchmark_return_15m": float(true_rs["benchmark_15m"]),
+                "spy_return_15m": float(self._benchmark_context.get("spy_15m") or 0.0),
+                "qqq_return_15m": float(self._benchmark_context.get("qqq_15m") or 0.0),
                 "relative_strength_5m": float(true_rs["relative_5m"]),
                 "relative_strength_15m": float(true_rs["relative_15m"]),
             }
