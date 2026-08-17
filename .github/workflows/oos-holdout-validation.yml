@@ -1,0 +1,188 @@
+name: Untouched OOS Holdout Validation
+
+on:
+  push:
+    branches:
+      - agent/nancy-hardening-pass
+    paths:
+      - scripts/oos_holdout_trigger.txt
+  workflow_dispatch:
+
+concurrency:
+  group: nancy-alpaca-historical-research
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  holdout:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+      NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
+      NANCY_REPLAY_ALPACA_FEED: sip
+      NANCY_REPLAY_REQUIRE_REAL_EXECUTION_QUOTES: 'true'
+    steps:
+      - name: Checkout frozen hardening branch
+        uses: actions/checkout@v4
+        with:
+          ref: agent/nancy-hardening-pass
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend
+        run: python -m pip install -e '.[dev]'
+
+      - name: Initialize clean holdout database
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+
+          asyncio.run(main())
+          PY
+
+      - name: Verify SIP and real historical quote access
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date
+
+          from app.adapters.market_data.replay import HistoricalReplayProvider
+          from app.config import Settings
+
+          async def main():
+              provider = HistoricalReplayProvider(Settings(), date(2025, 9, 2))
+              await provider.initialize()
+              bars = await provider.get_bars('SPY', limit=5)
+              if not bars:
+                  raise RuntimeError('No real SIP SPY historical bars returned for holdout')
+              print(f'HOLDOUT_SIP_CHECK={provider.historical_data_source}:{len(bars)}')
+
+          asyncio.run(main())
+          PY
+
+      - name: Run untouched September-December 2025 holdout
+        run: |
+          python - <<'PY'
+          import asyncio
+          import json
+          import subprocess
+          from datetime import UTC, date, datetime
+          from pathlib import Path
+
+          from app.config import Settings
+          from app.domain.enums import ValidationPartition, ValidationRunMode
+          from app.domain.schemas import ValidationRunRequest
+          from app.domain.validation import BlindValidationEngine
+          from app.persistence.journal import JournalRepository
+
+          async def main():
+              result = await BlindValidationEngine(
+                  Settings(nancy_paper_slippage_bps=8), JournalRepository()
+              ).run_blind_historical(
+                  ValidationRunRequest(
+                      start_date=date(2025, 9, 2),
+                      end_date=date(2025, 12, 31),
+                      starting_balance=2000,
+                      official=False,
+                      partition=ValidationPartition.FINAL_HOLDOUT,
+                      mode=ValidationRunMode.FINAL_HOLDOUT,
+                      tick_minutes=15,
+                      label='Untouched Sep-Dec 2025 real SIP + NBBO research holdout',
+                  )
+              )
+              m = result.metrics
+              receipt = {
+                  'generated_at': datetime.now(tz=UTC).isoformat(),
+                  'validated_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd='..', text=True).strip(),
+                  'period': '2025-09-02/2025-12-31',
+                  'partition': result.partition.value,
+                  'mode': result.mode.value,
+                  'status': result.status.value,
+                  'data_source': 'alpaca_sip_real_1min_bars_real_execution_nbbo',
+                  'starting_balance': m.starting_balance,
+                  'ending_balance': m.ending_balance,
+                  'net_pnl': m.net_pnl,
+                  'return_pct': m.return_pct,
+                  'total_trades': m.total_trades,
+                  'winning_trades': m.winning_trades,
+                  'losing_trades': m.losing_trades,
+                  'win_rate': m.win_rate,
+                  'average_winner': m.average_winner,
+                  'average_loser': m.average_loser,
+                  'expectancy_per_trade': m.expectancy_per_trade,
+                  'profit_factor': m.profit_factor,
+                  'maximum_drawdown': m.maximum_drawdown,
+                  'maximum_drawdown_pct': m.maximum_drawdown_pct,
+                  'average_holding_period_seconds': m.average_holding_period_seconds,
+                  'strategy_pnl': m.performance_by_strategy,
+                  'regime_pnl': m.performance_by_market_regime,
+                  'time_of_day_pnl': m.performance_by_time_of_day,
+                  'score_bucket_pnl': m.performance_by_opportunity_score_bucket,
+                  'real_historical_data': result.data_quality.real_historical_data,
+                  'metrics_reconciled': result.data_quality.metrics_reconciled,
+                  'reconciliation_error': result.data_quality.reconciliation_error,
+                  'unavailable_news': result.data_quality.unavailable_news,
+                  'unavailable_sec_filings': result.data_quality.unavailable_sec_filings,
+                  'unavailable_macro': result.data_quality.unavailable_macro,
+                  'missing_option_chains': result.data_quality.missing_option_chains,
+                  'data_quality_notes': result.data_quality.notes,
+                  'modeling_substitutions': result.data_quality.substitutions_modeling,
+                  'failure_reasons': result.failure_reasons,
+              }
+              receipt['data_integrity_pass'] = bool(
+                  receipt['real_historical_data']
+                  and receipt['metrics_reconciled']
+                  and abs(float(receipt['reconciliation_error'])) <= 0.01
+              )
+              receipt['holdout_positive'] = bool(
+                  float(receipt['net_pnl']) > 0
+                  and float(receipt['expectancy_per_trade']) > 0
+                  and float(receipt['profit_factor']) > 1.0
+              )
+              Path('../docs/oos-holdout-receipt.json').write_text(
+                  json.dumps(receipt, indent=2, sort_keys=True) + '\n'
+              )
+
+          asyncio.run(main())
+          PY
+
+      - name: Commit holdout receipt
+        working-directory: .
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/oos-holdout-receipt.json
+          git commit -m "Record untouched Nancy OOS holdout receipt"
+          git push origin HEAD:agent/nancy-hardening-pass
+
+      - name: Enforce holdout data-integrity gate
+        working-directory: .
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          receipt = json.loads(Path('docs/oos-holdout-receipt.json').read_text())
+          if not receipt.get('data_integrity_pass'):
+              raise SystemExit('Untouched holdout failed data-integrity gate')
+          PY
