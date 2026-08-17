@@ -4,19 +4,19 @@
     "Historical option chains unavailable; option results are not counted as actual contract history."
   ],
   "data_source": "alpaca_sip_historical",
-  "ending_balance": 1836.23,
-  "expectancy_per_trade": -0.67,
+  "ending_balance": 1979.15,
+  "expectancy_per_trade": -0.37,
   "failure_reasons": [
     "Manual/research run is not official validation"
   ],
-  "generated_at": "2026-08-17T14:24:07.927340+00:00",
+  "generated_at": "2026-08-17T14:30:28.805046+00:00",
   "high_conviction": {
     "pnl": 0,
     "trades": 0
   },
-  "losing_trades": 142,
-  "maximum_drawdown": 169.73,
-  "maximum_drawdown_pct": 0.0849,
+  "losing_trades": 29,
+  "maximum_drawdown": 52.14,
+  "maximum_drawdown_pct": 0.0261,
   "metrics_reconciled": true,
   "modeling_substitutions": [
     "Historical bid/ask quote tape is not loaded; bid/ask is conservatively modeled from the latest visible real bar.",
@@ -24,18 +24,18 @@
     "Historical options contract data is unavailable; calls, puts, and spreads are marked unavailable instead of estimated from stock prices.",
     "Real Alpaca SIP 1-minute historical stock bars are used for price and volume."
   ],
-  "net_pnl": -163.77,
+  "net_pnl": -20.84,
   "pipeline_pass": true,
-  "profit_factor": 0.6436,
+  "profit_factor": 0.8304,
   "real_historical_data": true,
-  "reconciliation_error": 0.0,
+  "reconciliation_error": 0.01,
   "regime_pnl": {
-    "low volatility": -156.22,
-    "mild bearish": -63.96,
-    "mild bullish": 53.33,
-    "sideways/choppy": 3.08
+    "low volatility": -44.51,
+    "mild bearish": 0.38,
+    "mild bullish": 35.47,
+    "sideways/choppy": -12.18
   },
-  "return_pct": -0.0819,
+  "return_pct": -0.0104,
   "stage_outcomes": {
     "database": "success",
     "install": "success",
@@ -47,20 +47,19 @@
   "starting_balance": 2000.0,
   "status": "RESEARCH REPLAY - NOT OFFICIAL VALIDATION",
   "strategy_pnl": {
-    "breakout, momentum": -32.87,
-    "breakout, momentum, relative_strength": -27.18,
-    "breakout, momentum, relative_strength, trend": 1.86,
-    "breakout, momentum, trend": -12.67,
-    "breakout, momentum, vwap": -33.54,
-    "breakout, vwap": -31.74,
-    "momentum, relative_strength, trend, vwap": -25.13,
-    "momentum, relative_strength, vwap": 5.92,
-    "momentum, trend, vwap": 13.6,
-    "relative_strength, trend, vwap": -22.04
+    "breakout, momentum": 1.15,
+    "breakout, momentum, relative_strength, trend": 6.18,
+    "breakout, momentum, trend": -5.94,
+    "breakout, momentum, vwap": -3.01,
+    "breakout, vwap": -21.81,
+    "momentum, relative_strength, trend, vwap": 8.02,
+    "momentum, relative_strength, vwap": 4.08,
+    "momentum, trend, vwap": 1.38,
+    "relative_strength, trend, vwap": -10.89
   },
   "strategy_positive": false,
-  "total_trades": 245,
-  "validated_commit": "f9bd090f2d40ba301e7565fbf89af3e31cf5cbb7",
-  "win_rate": 0.4204,
-  "winning_trades": 103
+  "total_trades": 56,
+  "validated_commit": "cfc232dbe57e836e1be4f0e42f00ade99b4f43b3",
+  "win_rate": 0.4821,
+  "winning_trades": 27
 }
