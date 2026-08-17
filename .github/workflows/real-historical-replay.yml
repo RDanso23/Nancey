@@ -79,7 +79,7 @@ jobs:
           asyncio.run(main())
           PY
 
-      - name: Run January-August real historical research replay
+      - name: Run January-August Alpha historical research replay
         if: steps.credentials.outputs.available == 'true'
         run: |
           python - <<'PY'
@@ -89,19 +89,20 @@ jobs:
 
           from app.config import Settings
           from app.domain.schemas import ValidationRunRequest
-          from app.domain.validation import BlindValidationEngine
           from app.persistence.journal import JournalRepository
+          from app.services.alpha_validation import AlphaBlindValidationEngine
 
           async def main():
               settings = Settings(nancy_paper_slippage_bps=8)
-              result = await BlindValidationEngine(settings, JournalRepository()).run_blind_historical(
+              engine = AlphaBlindValidationEngine(settings, JournalRepository())
+              result = await engine.run_blind_historical(
                   ValidationRunRequest(
                       start_date=date(2026, 1, 2),
                       end_date=date(2026, 8, 14),
                       starting_balance=2000,
                       official=False,
                       tick_minutes=15,
-                      label="Jan-Aug real Alpaca historical research replay",
+                      label="Jan-Aug Alpha real Alpaca historical research replay",
                   )
               )
               metrics = result.metrics
@@ -133,8 +134,9 @@ jobs:
                   "data_quality_notes": result.data_quality.notes,
                   "modeling_substitutions": result.data_quality.substitutions_modeling,
                   "failure_reasons": result.failure_reasons,
+                  "alpha_status": engine.last_alpha_status,
               }
-              print("NANCY_REAL_HISTORICAL_REPLAY=" + json.dumps(payload, sort_keys=True))
+              print("NANCY_ALPHA_REAL_HISTORICAL_REPLAY=" + json.dumps(payload, sort_keys=True))
 
           asyncio.run(main())
           PY
