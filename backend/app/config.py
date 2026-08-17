@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     nancy_env: str = "development"
     nancy_secret_key: SecretStr = Field(default=SecretStr("change-me-before-live"))
+    nancy_control_api_key: SecretStr | None = None
     nancy_database_url: str = "sqlite+aiosqlite:///./nancy.db"
     nancy_redis_url: str = "redis://localhost:6379/0"
     nancy_trading_mode: Literal["paper", "live"] = "paper"

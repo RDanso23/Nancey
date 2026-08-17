@@ -568,6 +568,7 @@ class PaperSessionStatus(BaseModel):
     daily_pnl: float = 0.0
     risk_events: list[str] = Field(default_factory=list)
     last_action: str = "idle"
+    broker_state: dict[str, Any] = Field(default_factory=dict)
 
 
 class ReplayPracticeConfig(BaseModel):

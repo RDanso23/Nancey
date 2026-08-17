@@ -27,6 +27,7 @@ from app.domain.performance import (
     reconcile_completed_trade_ledger,
 )
 from app.domain.provenance import InformationProvenanceEngine
+from app.domain.regime_filter import adaptive_stop_distance_pct, assess_entry_regime
 from app.domain.risk import RiskManager, sector_for_symbol
 from app.domain.schemas import (
     AccountSnapshot,
@@ -499,11 +500,24 @@ class ReplayPracticeTrader:
             await self._journal_rejection(opportunity, ["Historical data stale or missing"])
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": ["Historical data stale or missing"]}
 
+        regime = await assess_entry_regime(
+            self.market_data,
+            direction=opportunity.direction,
+            opportunity_score=opportunity.score,
+            relative_volume=opportunity.quote.relative_volume,
+        )
+        if not regime.allowed:
+            await self._journal_rejection(opportunity, [regime.reason])
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [regime.reason]}
+
         self.broker.set_quote(opportunity.quote)
         account = await self.broker.get_account()
         positions = await self.broker.get_positions()
         entry_price = opportunity.quote.ask
-        stop_distance_pct = 0.035 if opportunity.high_conviction_candidate else 0.04
+        symbol_bars = await self.market_data.get_bars(opportunity.symbol, limit=30)
+        stop_distance_pct = adaptive_stop_distance_pct(
+            symbol_bars, entry_price, high_conviction=opportunity.high_conviction_candidate
+        )
         stop_price = round(entry_price * (1 - stop_distance_pct), 2)
         target_price = round(entry_price * (1 + stop_distance_pct * 2), 2)
         approval = self.risk.approve_trade(
@@ -525,6 +539,11 @@ class ReplayPracticeTrader:
             approval.planned_risk,
         )
         journal.scanner_context["replay_mode"] = True
+        journal.scanner_context["market_regime_gate"] = regime.as_dict()
+        if regime.size_multiplier < 1.0:
+            journal.approval_reasons.append(
+                f"Market regime scaled position to {regime.size_multiplier:.0%}"
+            )
         journal.scanner_context["simulated_clock"] = self.status.simulated_clock.isoformat() if self.status.simulated_clock else None
         if not approval.approved:
             journal.decision = JournalDecision.REJECTED
@@ -540,7 +559,7 @@ class ReplayPracticeTrader:
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [execution.reason]}
 
         price = execution.limit_price or opportunity.quote.ask
-        qty = int(approval.max_position_value / max(price, 1))
+        qty = int((approval.max_position_value * regime.size_multiplier) / max(price, 1))
         if qty <= 0:
             journal.decision = JournalDecision.REJECTED
             journal.rejection_reasons.append("Position cap is below one whole share")
@@ -644,12 +663,17 @@ class ReplayPracticeTrader:
                 managed.max_adverse_excursion,
                 (managed.low_water_mark - managed.entry_price) * managed.qty,
             )
-            if quote.last >= managed.entry_price * 1.03:
+            initial_risk_pct = max(
+                abs(managed.entry_price - managed.initial_stop_price) / max(managed.entry_price, 0.01),
+                0.005,
+            )
+            if quote.last >= managed.entry_price * (1 + initial_risk_pct):
                 managed.stop_price = max(managed.stop_price, managed.entry_price)
-            if quote.last >= managed.entry_price * 1.04:
+            if quote.last >= managed.entry_price * (1 + initial_risk_pct * 1.5):
+                trail_pct = max(0.005, min(0.02, initial_risk_pct * 0.75))
                 managed.trailing_stop_price = max(
                     managed.trailing_stop_price,
-                    round(managed.high_water_mark * 0.97, 2),
+                    round(managed.high_water_mark * (1 - trail_pct), 2),
                 )
 
             decision: PositionManagementDecision | None = None
@@ -665,7 +689,7 @@ class ReplayPracticeTrader:
             elif self.market_data.is_complete():
                 decision = await self._exit_position(managed, "replay_end_of_day")
             elif (
-                quote.last >= managed.entry_price * 1.05
+                quote.last >= managed.entry_price * (1 + initial_risk_pct * 1.5)
                 and managed.high_conviction
                 and managed.pyramid_count == 0
                 and quote.relative_volume >= 1.5

@@ -17,6 +17,14 @@ from app.domain.strategies import StrategyContext, StrategyRegistry
 from app.domain.trend import TrendIntelligenceEngine
 from app.services.market_clock import MarketClock
 
+DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER = {
+    "earnings-momentum",
+    "catalyst-momentum",
+    "news-momentum",
+    "bullish-options-momentum",
+    "bearish-options-momentum",
+}
+
 
 class MarketScanner:
     def __init__(
@@ -97,7 +105,11 @@ class MarketScanner:
             trend = self.trend_engine.score(symbol, bars_by_timeframe)
             chart = self.chart_engine.analyze(symbol, bars)
             context = StrategyContext(quote=quote, bars=bars, trend=trend, chart=chart)
-            signals = self.strategies.generate_signals(context)
+            signals = [
+                signal
+                for signal in self.strategies.generate_signals(context)
+                if signal.strategy not in DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER
+            ]
             provenance = InformationProvenance(
                 source="market_data:alpaca_or_demo",
                 public_status=InformationStatus.PUBLIC,

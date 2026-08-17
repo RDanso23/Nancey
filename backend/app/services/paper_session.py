@@ -15,6 +15,7 @@ from app.domain.enums import (
     PaperSessionState,
 )
 from app.domain.execution import ExecutionIntelligenceEngine
+from app.domain.regime_filter import adaptive_stop_distance_pct, assess_entry_regime
 from app.domain.risk import RiskManager, sector_for_symbol
 from app.domain.schemas import (
     AccountSnapshot,
@@ -71,6 +72,8 @@ class AutonomousPaperTrader:
     async def reconcile_on_startup(self) -> None:
         latest = await self.repository.latest_session()
         restored_positions = await self.repository.open_positions()
+        if latest and latest.broker_state:
+            self.broker.restore_state(latest.broker_state)
         if latest:
             self.status.session_id = latest.session_id
             self.status.started_at = latest.started_at
@@ -314,11 +317,23 @@ class AutonomousPaperTrader:
         if opportunity.data_freshness.stale:
             await self._journal_rejection(opportunity, ["Data stale"])
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": ["Data stale"]}
+        regime = await assess_entry_regime(
+            self.market_data,
+            direction=opportunity.direction,
+            opportunity_score=opportunity.score,
+            relative_volume=opportunity.quote.relative_volume,
+        )
+        if not regime.allowed:
+            await self._journal_rejection(opportunity, [regime.reason])
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [regime.reason]}
         self.broker.set_quote(opportunity.quote)
         account = await self.broker.get_account()
         positions = await self.broker.get_positions()
-        stop_distance_pct = 0.035 if opportunity.high_conviction_candidate else 0.04
         entry_price = opportunity.quote.ask
+        symbol_bars = await self.market_data.get_bars(opportunity.symbol, limit=30)
+        stop_distance_pct = adaptive_stop_distance_pct(
+            symbol_bars, entry_price, high_conviction=opportunity.high_conviction_candidate
+        )
         stop_price = round(entry_price * (1 - stop_distance_pct), 2)
         target_price = round(entry_price * (1 + (stop_distance_pct * 2)), 2)
         approval = self.risk.approve_trade(
@@ -339,6 +354,11 @@ class AutonomousPaperTrader:
             approval.max_position_value,
             approval.planned_risk,
         )
+        journal.scanner_context["market_regime_gate"] = regime.as_dict()
+        if regime.size_multiplier < 1.0:
+            journal.approval_reasons.append(
+                f"Market regime scaled position to {regime.size_multiplier:.0%}"
+            )
         if not approval.approved:
             journal.decision = JournalDecision.REJECTED
             await self.repository.append_journal(journal)
@@ -357,7 +377,7 @@ class AutonomousPaperTrader:
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [execution.reason]}
 
         price = execution.limit_price or opportunity.quote.ask
-        qty = int(approval.max_position_value / max(price, 1))
+        qty = int((approval.max_position_value * regime.size_multiplier) / max(price, 1))
         if qty <= 0:
             journal.decision = JournalDecision.REJECTED
             journal.rejection_reasons.append("Position cap is below one whole share")
@@ -467,10 +487,17 @@ class AutonomousPaperTrader:
                 managed.max_adverse_excursion,
                 (managed.low_water_mark - managed.entry_price) * managed.qty,
             )
-            if quote.last >= managed.entry_price * 1.03:
+            initial_risk_pct = max(
+                abs(managed.entry_price - managed.initial_stop_price) / max(managed.entry_price, 0.01),
+                0.005,
+            )
+            if quote.last >= managed.entry_price * (1 + initial_risk_pct):
                 managed.stop_price = max(managed.stop_price, managed.entry_price)
-            if quote.last >= managed.entry_price * 1.04:
-                managed.trailing_stop_price = max(managed.trailing_stop_price, round(managed.high_water_mark * 0.97, 2))
+            if quote.last >= managed.entry_price * (1 + initial_risk_pct * 1.5):
+                trail_pct = max(0.005, min(0.02, initial_risk_pct * 0.75))
+                managed.trailing_stop_price = max(
+                    managed.trailing_stop_price, round(managed.high_water_mark * (1 - trail_pct), 2)
+                )
 
             decision: PositionManagementDecision | None = None
             if quote.last <= managed.stop_price:
@@ -485,8 +512,8 @@ class AutonomousPaperTrader:
             elif utc_now() - managed.opened_at > timedelta(hours=6, minutes=20):
                 decision = await self._exit_position(managed, "time_or_end_of_day")
             elif (
-                quote.last >= managed.entry_price * 1.05
-                and not managed.high_conviction
+                quote.last >= managed.entry_price * (1 + initial_risk_pct * 1.5)
+                and managed.high_conviction
                 and managed.pyramid_count == 0
                 and quote.relative_volume >= 1.5
             ):
@@ -760,6 +787,7 @@ class AutonomousPaperTrader:
         )
 
     async def _save_status(self, account: AccountSnapshot) -> None:
+        self.status.broker_state = self.broker.snapshot_state()
         self.status.realized_pnl = account.realized_pnl
         self.status.unrealized_pnl = account.unrealized_pnl
         self.status.daily_pnl = account.day_pnl

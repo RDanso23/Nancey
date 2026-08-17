@@ -67,6 +67,12 @@ class PaperBroker(BrokerAdapter):
             "realized_pnl": self.realized_pnl,
             "client_order_ids": sorted(self.client_order_ids),
             "peak_equity": self.peak_equity,
+            "day_key": self._day_key.isoformat(),
+            "week_key": list(self._week_key),
+            "month_key": list(self._month_key),
+            "day_start_equity": self._day_start_equity,
+            "week_start_equity": self._week_start_equity,
+            "month_start_equity": self._month_start_equity,
         }
 
     def restore_state(self, state: dict[str, object]) -> None:
@@ -90,6 +96,18 @@ class PaperBroker(BrokerAdapter):
         self.realized_pnl = float(state.get("realized_pnl") or self.account.realized_pnl or 0)
         self.client_order_ids = set(state.get("client_order_ids") or [])
         self.peak_equity = float(state.get("peak_equity") or self.account.equity or self.starting_equity)
+        day_key = state.get("day_key")
+        if isinstance(day_key, str):
+            self._day_key = datetime.fromisoformat(day_key).date()
+        week_key = state.get("week_key")
+        if isinstance(week_key, (list, tuple)) and len(week_key) == 2:
+            self._week_key = (int(week_key[0]), int(week_key[1]))
+        month_key = state.get("month_key")
+        if isinstance(month_key, (list, tuple)) and len(month_key) == 2:
+            self._month_key = (int(month_key[0]), int(month_key[1]))
+        self._day_start_equity = float(state.get("day_start_equity", self._day_start_equity))
+        self._week_start_equity = float(state.get("week_start_equity", self._week_start_equity))
+        self._month_start_equity = float(state.get("month_start_equity", self._month_start_equity))
 
     async def get_account(self) -> AccountSnapshot:
         exposure = sum(position.qty * position.market_price for position in self.positions.values())
@@ -110,6 +128,10 @@ class PaperBroker(BrokerAdapter):
         self.account.max_drawdown = max(self.account.max_drawdown, round(drawdown, 2))
         self.account.updated_at = self.now_provider()
         return self.account
+
+    def precise_equity(self) -> float:
+        exposure = sum(position.qty * position.market_price for position in self.positions.values())
+        return float(self.account.cash + exposure)
 
     def _roll_period_anchors(self, equity: float) -> None:
         now = self.now_provider()

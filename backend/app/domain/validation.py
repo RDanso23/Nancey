@@ -142,12 +142,14 @@ class ValidationConfigFreezer:
                 "zero_trade_days_allowed": True,
             },
             "stop_target_logic": {
-                "normal_stop_distance_pct": 0.04,
-                "high_conviction_stop_distance_pct": 0.035,
+                "adaptive_atr_stop": True,
+                "normal_stop_bounds_pct": [0.008, 0.025],
+                "high_conviction_stop_bounds_pct": [0.006, 0.020],
                 "target_reward_risk": 2.0,
-                "trailing_stop": True,
+                "breakeven_at_r": 1.0,
+                "trailing_activation_r": 1.5,
                 "partial_profit": True,
-                "pyramiding": True,
+                "pyramiding_high_conviction_only": True,
             },
             "options_rules": {
                 "must_use_actual_historical_contract_data": True,
@@ -156,6 +158,10 @@ class ValidationConfigFreezer:
             "market_regime_settings": {
                 "calendar": "XNYS",
                 "timezone": "America/New_York",
+                "point_in_time_spy_qqq_confirmation": True,
+                "bearish_long_block_score": 42,
+                "mixed_market_quality_floor": 88,
+                "volatility_position_scaling": True,
             },
             "ai_configuration": {
                 "daily_spend_limit_usd": self.settings.nancy_ai_daily_spend_limit_usd,
@@ -574,6 +580,11 @@ class BlindValidationEngine:
                 trader.status.risk_events.append("Validation tick guard reached; run halted fail-closed")
                 await trader.emergency_halt()
             final_status = await trader.get_status()
+            exact_balance = (
+                trader.broker.precise_equity()
+                if trader.broker is not None
+                else final_status.current_equity
+            )
             simulated_end = final_status.simulated_clock or simulated_end
             journal = await trader.journal(limit=10_000)
             curve = await trader.equity_curve()
@@ -587,16 +598,16 @@ class BlindValidationEngine:
             daily.append(
                 ValidationDailyResult(
                     replay_date=session_date,
-                    starting_balance=balance,
-                    ending_balance=final_status.current_equity,
-                    pnl=round(final_status.current_equity - balance, 2),
+                    starting_balance=round(balance, 6),
+                    ending_balance=round(exact_balance, 6),
+                    pnl=round(exact_balance - balance, 2),
                     trades=final_status.completed_trades,
                     rejected_opportunities=final_status.rejected_opportunities,
                     market_regime=regime,
                     data_quality=day_quality,
                 )
             )
-            balance = final_status.current_equity
+            balance = exact_balance
 
         combined_quality = self.data_quality.combine(quality_reports)
         if request.data_mode == MarketDataMode.FULL_MARKET:
