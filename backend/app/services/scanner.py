@@ -21,6 +21,17 @@ from app.domain.strategies import StrategyContext, StrategyRegistry
 from app.domain.trend import TrendIntelligenceEngine
 from app.services.market_clock import MarketClock
 
+# Compatibility/public classification retained for diagnostics and older integrations. These
+# strategies are no longer blanket-dropped by the scanner: their own rules now require verified
+# point-in-time evidence, so missing evidence still keeps them from producing tradable signals.
+DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER = {
+    "earnings-momentum",
+    "catalyst-momentum",
+    "news-momentum",
+    "bullish-options-momentum",
+    "bearish-options-momentum",
+}
+
 
 def _apply_real_minute_volume_context(quote, bars):
     if len(bars) < 2:
@@ -134,7 +145,6 @@ class MarketScanner:
             _intraday_frames(benchmark_bars) if len(benchmark_bars) >= 3 else {}
         )
         semaphore = asyncio.Semaphore(self.parallel_scan_concurrency)
-
         tasks = [
             asyncio.create_task(
                 self._scan_symbol(
@@ -147,7 +157,6 @@ class MarketScanner:
             for symbol in symbols
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
-
         failures = [result for result in results if isinstance(result, BaseException)]
         if failures and (len(failures) / len(symbols)) >= self.failure_ratio_halt:
             first = failures[0]
@@ -155,16 +164,12 @@ class MarketScanner:
                 "Parallel market scan failed closed because too many symbol workers failed "
                 f"({len(failures)}/{len(symbols)}); first error={first.__class__.__name__}"
             ) from first
-
         opportunities: list[Opportunity] = []
         for result in results:
             if isinstance(result, BaseException):
                 continue
             opportunities.extend(result)
-
-        return sorted(
-            opportunities, key=lambda item: item.score, reverse=True
-        ), len(symbols)
+        return sorted(opportunities, key=lambda item: item.score, reverse=True), len(symbols)
 
     async def _scan_symbol(
         self,
@@ -178,9 +183,7 @@ class MarketScanner:
             quote = await self.market_data.get_quote(symbol)
             if quote.last <= 3 or quote.spread_pct > 0.03 or quote.volume < 100_000:
                 return []
-            bars = await self.market_data.get_bars(
-                symbol, timeframe="1Min", limit=180
-            )
+            bars = await self.market_data.get_bars(symbol, timeframe="1Min", limit=180)
             if len(bars) < 3:
                 return []
             _apply_real_minute_volume_context(quote, bars)
@@ -198,7 +201,7 @@ class MarketScanner:
                         quote.last if trend.score >= 80 and chart.score >= 70 else None
                     ),
                 )
-            except Exception:  # noqa: BLE001 - market-price strategies remain usable without optional evidence
+            except Exception:  # noqa: BLE001 - optional evidence is fail-closed
                 evidence = PublicMarketEvidence(symbol=symbol, as_of=quote.timestamp)
                 evidence.limitations.append("Optional public evidence lookup failed closed")
             context = StrategyContext(
@@ -210,8 +213,6 @@ class MarketScanner:
                 news_score=evidence.news_score if evidence.news_verified else 0,
                 earnings_score=evidence.earnings_score if evidence.news_verified else 0,
                 options_score=evidence.option_snapshot.score,
-                # Research option bars/chain do not imply a tradable historical BBO. Keep
-                # option strategies disabled until the broker/execution path is fully option-aware.
                 options_execution_available=False,
                 option_contract_symbol=evidence.option_snapshot.contract_symbol,
             )
@@ -224,11 +225,7 @@ class MarketScanner:
                 source=getattr(
                     self.market_data,
                     "data_source_label",
-                    getattr(
-                        self.market_data,
-                        "historical_data_source",
-                        "market_data:unknown",
-                    ),
+                    getattr(self.market_data, "historical_data_source", "market_data:unknown"),
                 ),
                 publication_timestamp=evidence_timestamp,
                 public_status=InformationStatus.PUBLIC,
