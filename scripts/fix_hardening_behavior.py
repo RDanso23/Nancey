@@ -9,8 +9,8 @@ text = text.replace(
     1,
 )
 text = text.replace(
-    '        correlation_note = (\n            "Portfolio is materially correlated by sector"\n            if sector_concentration > self.settings.nancy_max_sector_exposure_pct\n            else "No material concentration detected"\n        )\n',
-    '        correlation_note = (\n            "Portfolio is materially correlated by sector"\n            if sector_concentration >= 0.40\n            else "No material concentration detected"\n        )\n',
+    '        correlation_note = "No material concentration detected"\n        if sector_concentration >= 0.5 and len(positions) >= 2:\n            correlation_note = "Multiple positions share a sector; treat as correlated exposure"\n',
+    '        correlation_note = "No material concentration detected"\n        if sector_concentration >= 0.40 and len(positions) >= 2:\n            correlation_note = "Multiple positions share a sector; treat as correlated exposure"\n',
     1,
 )
 risk.write_text(text)
