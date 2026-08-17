@@ -105,6 +105,17 @@ class Settings(BaseSettings):
     nancy_alpha_low_volatility_probability_penalty: float = 0.02
     nancy_alpha_broad_selloff_probability_penalty: float = 0.025
 
+    # Shadow learning labels rejected/watch setups only after the horizon has elapsed.
+    # It never submits an order and is lower-weighted than executed-trade evidence.
+    nancy_alpha_shadow_learning_enabled: bool = True
+    nancy_alpha_shadow_horizon_minutes: float = 30.0
+    nancy_alpha_shadow_cooldown_minutes: float = 30.0
+    nancy_alpha_shadow_min_samples: int = 12
+    nancy_alpha_shadow_max_probability_weight: float = 0.20
+    nancy_alpha_shadow_negative_min_samples: int = 20
+    nancy_alpha_shadow_negative_expectancy_r: float = -0.05
+    nancy_alpha_shadow_negative_max_profit_factor: float = 0.80
+
     # SEC automated access requires a declared operator User-Agent. Blank disables SEC polling.
     nancy_sec_user_agent: str = ""
 
