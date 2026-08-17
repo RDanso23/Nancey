@@ -4,8 +4,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: real-historical-replay-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  jan-aug-real-replay:
+  alpha-real-replay:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -50,11 +54,9 @@ jobs:
           import asyncio
           from app.persistence.database import engine
           from app.persistence.models import Base
-
           async def main():
               async with engine.begin() as connection:
                   await connection.run_sync(Base.metadata.create_all)
-
           asyncio.run(main())
           PY
 
@@ -64,10 +66,8 @@ jobs:
           python - <<'PY'
           import asyncio
           from datetime import date
-
           from app.adapters.market_data.replay import HistoricalReplayProvider
           from app.config import Settings
-
           async def main():
               provider = HistoricalReplayProvider(Settings(), date(2026, 1, 2))
               await provider.initialize()
@@ -75,66 +75,143 @@ jobs:
               if not bars:
                   raise RuntimeError("No real SPY bars returned by Alpaca")
               print(f"REAL_BAR_CHECK=source:{provider.historical_data_source},bars:{len(bars)},last:{bars[-1].timestamp.isoformat()}")
-
           asyncio.run(main())
           PY
 
-      - name: Run January-August real historical research replay
+      - name: Run January-August 2026 Alpha calibration replay
         if: steps.credentials.outputs.available == 'true'
+        env:
+          PERIOD_START: '2026-01-02'
+          PERIOD_END: '2026-08-14'
+          PERIOD_LABEL: 'Jan-Aug 2026 calibrated Alpha research replay'
+          RESULT_MARKER: 'NANCY_ALPHA_2026_CALIBRATION'
         run: |
           python - <<'PY'
-          import asyncio
-          import json
+          import asyncio, json, os
           from datetime import date
-
           from app.config import Settings
           from app.domain.schemas import ValidationRunRequest
-          from app.domain.validation import BlindValidationEngine
           from app.persistence.journal import JournalRepository
-
+          from app.services.alpha_validation import AlphaBlindValidationEngine
           async def main():
-              settings = Settings(nancy_paper_slippage_bps=8)
-              result = await BlindValidationEngine(settings, JournalRepository()).run_blind_historical(
-                  ValidationRunRequest(
-                      start_date=date(2026, 1, 2),
-                      end_date=date(2026, 8, 14),
-                      starting_balance=2000,
-                      official=False,
-                      tick_minutes=15,
-                      label="Jan-Aug real Alpaca historical research replay",
-                  )
-              )
+              engine = AlphaBlindValidationEngine(Settings(nancy_paper_slippage_bps=8), JournalRepository())
+              result = await engine.run_blind_historical(ValidationRunRequest(start_date=date.fromisoformat(os.environ['PERIOD_START']), end_date=date.fromisoformat(os.environ['PERIOD_END']), starting_balance=2000, official=False, tick_minutes=15, label=os.environ['PERIOD_LABEL']))
               metrics = result.metrics
-              payload = {
-                  "status": result.status.value,
-                  "start_date": result.start_date.isoformat(),
-                  "end_date": result.end_date.isoformat(),
-                  "sessions": len(result.daily_results),
-                  "starting_balance": metrics.starting_balance,
-                  "ending_balance": metrics.ending_balance,
-                  "net_pnl": metrics.net_pnl,
-                  "return_pct": metrics.return_pct,
-                  "total_trades": metrics.total_trades,
-                  "winning_trades": metrics.winning_trades,
-                  "losing_trades": metrics.losing_trades,
-                  "win_rate": metrics.win_rate,
-                  "expectancy_per_trade": metrics.expectancy_per_trade,
-                  "profit_factor": metrics.profit_factor,
-                  "maximum_drawdown": metrics.maximum_drawdown,
-                  "maximum_drawdown_pct": metrics.maximum_drawdown_pct,
-                  "rejected_opportunities": metrics.rejected_opportunities,
-                  "high_conviction": metrics.high_conviction_performance,
-                  "normal_turbo": metrics.normal_turbo_performance,
-                  "strategy_pnl": metrics.performance_by_strategy,
-                  "regime_pnl": metrics.performance_by_market_regime,
-                  "metrics_reconciled": result.data_quality.metrics_reconciled,
-                  "reconciliation_error": result.data_quality.reconciliation_error,
-                  "real_historical_data": result.data_quality.real_historical_data,
-                  "data_quality_notes": result.data_quality.notes,
-                  "modeling_substitutions": result.data_quality.substitutions_modeling,
-                  "failure_reasons": result.failure_reasons,
-              }
-              print("NANCY_REAL_HISTORICAL_REPLAY=" + json.dumps(payload, sort_keys=True))
+              payload = {"status": result.status.value, "start_date": result.start_date.isoformat(), "end_date": result.end_date.isoformat(), "sessions": len(result.daily_results), "starting_balance": metrics.starting_balance, "ending_balance": metrics.ending_balance, "net_pnl": metrics.net_pnl, "return_pct": metrics.return_pct, "total_trades": metrics.total_trades, "winning_trades": metrics.winning_trades, "losing_trades": metrics.losing_trades, "win_rate": metrics.win_rate, "expectancy_per_trade": metrics.expectancy_per_trade, "profit_factor": metrics.profit_factor, "maximum_drawdown": metrics.maximum_drawdown, "maximum_drawdown_pct": metrics.maximum_drawdown_pct, "rejected_opportunities": metrics.rejected_opportunities, "strategy_pnl": metrics.performance_by_strategy, "regime_pnl": metrics.performance_by_market_regime, "metrics_reconciled": result.data_quality.metrics_reconciled, "reconciliation_error": result.data_quality.reconciliation_error, "real_historical_data": result.data_quality.real_historical_data, "failure_reasons": result.failure_reasons, "alpha_status": engine.last_alpha_status}
+              print(os.environ['RESULT_MARKER'] + '=' + json.dumps(payload, sort_keys=True))
+          asyncio.run(main())
+          PY
 
+      - name: Reset database for September-December 2025 diagnostic
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+          asyncio.run(main())
+          PY
+
+      - name: Run September-December 2025 diagnostic replay
+        if: steps.credentials.outputs.available == 'true'
+        env:
+          PERIOD_START: '2025-09-01'
+          PERIOD_END: '2025-12-31'
+          PERIOD_LABEL: 'Sep-Dec 2025 calibrated diagnostic'
+          RESULT_MARKER: 'NANCY_ALPHA_2025_DIAGNOSTIC'
+        run: |
+          python - <<'PY'
+          import asyncio, json, os
+          from datetime import date
+          from app.config import Settings
+          from app.domain.schemas import ValidationRunRequest
+          from app.persistence.journal import JournalRepository
+          from app.services.alpha_validation import AlphaBlindValidationEngine
+          async def main():
+              engine = AlphaBlindValidationEngine(Settings(nancy_paper_slippage_bps=8), JournalRepository())
+              result = await engine.run_blind_historical(ValidationRunRequest(start_date=date.fromisoformat(os.environ['PERIOD_START']), end_date=date.fromisoformat(os.environ['PERIOD_END']), starting_balance=2000, official=False, tick_minutes=15, label=os.environ['PERIOD_LABEL']))
+              metrics = result.metrics
+              payload = {"status": result.status.value, "start_date": result.start_date.isoformat(), "end_date": result.end_date.isoformat(), "sessions": len(result.daily_results), "starting_balance": metrics.starting_balance, "ending_balance": metrics.ending_balance, "net_pnl": metrics.net_pnl, "return_pct": metrics.return_pct, "total_trades": metrics.total_trades, "winning_trades": metrics.winning_trades, "losing_trades": metrics.losing_trades, "win_rate": metrics.win_rate, "expectancy_per_trade": metrics.expectancy_per_trade, "profit_factor": metrics.profit_factor, "maximum_drawdown": metrics.maximum_drawdown, "maximum_drawdown_pct": metrics.maximum_drawdown_pct, "rejected_opportunities": metrics.rejected_opportunities, "strategy_pnl": metrics.performance_by_strategy, "regime_pnl": metrics.performance_by_market_regime, "metrics_reconciled": result.data_quality.metrics_reconciled, "reconciliation_error": result.data_quality.reconciliation_error, "real_historical_data": result.data_quality.real_historical_data, "failure_reasons": result.failure_reasons, "alpha_status": engine.last_alpha_status}
+              print(os.environ['RESULT_MARKER'] + '=' + json.dumps(payload, sort_keys=True))
+          asyncio.run(main())
+          PY
+
+      - name: Reset database for April-August 2025 diagnostic
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+          asyncio.run(main())
+          PY
+
+      - name: Run April-August 2025 diagnostic replay
+        if: steps.credentials.outputs.available == 'true'
+        env:
+          PERIOD_START: '2025-04-01'
+          PERIOD_END: '2025-08-29'
+          PERIOD_LABEL: 'Apr-Aug 2025 diagnostic; previously observed and not a holdout'
+          RESULT_MARKER: 'NANCY_ALPHA_APR_AUG_2025_DIAGNOSTIC'
+        run: |
+          python - <<'PY'
+          import asyncio, json, os
+          from datetime import date
+          from app.config import Settings
+          from app.domain.schemas import ValidationRunRequest
+          from app.persistence.journal import JournalRepository
+          from app.services.alpha_validation import AlphaBlindValidationEngine
+          async def main():
+              engine = AlphaBlindValidationEngine(Settings(nancy_paper_slippage_bps=8), JournalRepository())
+              result = await engine.run_blind_historical(ValidationRunRequest(start_date=date.fromisoformat(os.environ['PERIOD_START']), end_date=date.fromisoformat(os.environ['PERIOD_END']), starting_balance=2000, official=False, tick_minutes=15, label=os.environ['PERIOD_LABEL']))
+              metrics = result.metrics
+              payload = {"status": result.status.value, "start_date": result.start_date.isoformat(), "end_date": result.end_date.isoformat(), "sessions": len(result.daily_results), "starting_balance": metrics.starting_balance, "ending_balance": metrics.ending_balance, "net_pnl": metrics.net_pnl, "return_pct": metrics.return_pct, "total_trades": metrics.total_trades, "winning_trades": metrics.winning_trades, "losing_trades": metrics.losing_trades, "win_rate": metrics.win_rate, "expectancy_per_trade": metrics.expectancy_per_trade, "profit_factor": metrics.profit_factor, "maximum_drawdown": metrics.maximum_drawdown, "maximum_drawdown_pct": metrics.maximum_drawdown_pct, "rejected_opportunities": metrics.rejected_opportunities, "strategy_pnl": metrics.performance_by_strategy, "regime_pnl": metrics.performance_by_market_regime, "metrics_reconciled": result.data_quality.metrics_reconciled, "reconciliation_error": result.data_quality.reconciliation_error, "real_historical_data": result.data_quality.real_historical_data, "failure_reasons": result.failure_reasons, "alpha_status": engine.last_alpha_status}
+              print(os.environ['RESULT_MARKER'] + '=' + json.dumps(payload, sort_keys=True))
+          asyncio.run(main())
+          PY
+
+      - name: Reset database for frozen January-March 2025 holdout
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+          asyncio.run(main())
+          PY
+
+      - name: Run frozen January-March 2025 Alpha holdout
+        if: steps.credentials.outputs.available == 'true'
+        env:
+          PERIOD_START: '2025-01-02'
+          PERIOD_END: '2025-03-31'
+          PERIOD_LABEL: 'Frozen Jan-Mar 2025 Alpha holdout; thresholds fixed before first observation'
+          RESULT_MARKER: 'NANCY_ALPHA_FROZEN_HOLDOUT_JAN_MAR_2025'
+        run: |
+          python - <<'PY'
+          import asyncio, json, os
+          from datetime import date
+          from app.config import Settings
+          from app.domain.schemas import ValidationRunRequest
+          from app.persistence.journal import JournalRepository
+          from app.services.alpha_validation import AlphaBlindValidationEngine
+          async def main():
+              engine = AlphaBlindValidationEngine(Settings(nancy_paper_slippage_bps=8), JournalRepository())
+              result = await engine.run_blind_historical(ValidationRunRequest(start_date=date.fromisoformat(os.environ['PERIOD_START']), end_date=date.fromisoformat(os.environ['PERIOD_END']), starting_balance=2000, official=False, tick_minutes=15, label=os.environ['PERIOD_LABEL']))
+              metrics = result.metrics
+              payload = {"status": result.status.value, "start_date": result.start_date.isoformat(), "end_date": result.end_date.isoformat(), "sessions": len(result.daily_results), "starting_balance": metrics.starting_balance, "ending_balance": metrics.ending_balance, "net_pnl": metrics.net_pnl, "return_pct": metrics.return_pct, "total_trades": metrics.total_trades, "winning_trades": metrics.winning_trades, "losing_trades": metrics.losing_trades, "win_rate": metrics.win_rate, "expectancy_per_trade": metrics.expectancy_per_trade, "profit_factor": metrics.profit_factor, "maximum_drawdown": metrics.maximum_drawdown, "maximum_drawdown_pct": metrics.maximum_drawdown_pct, "rejected_opportunities": metrics.rejected_opportunities, "strategy_pnl": metrics.performance_by_strategy, "regime_pnl": metrics.performance_by_market_regime, "metrics_reconciled": result.data_quality.metrics_reconciled, "reconciliation_error": result.data_quality.reconciliation_error, "real_historical_data": result.data_quality.real_historical_data, "failure_reasons": result.failure_reasons, "alpha_status": engine.last_alpha_status}
+              print(os.environ['RESULT_MARKER'] + '=' + json.dumps(payload, sort_keys=True))
           asyncio.run(main())
           PY
