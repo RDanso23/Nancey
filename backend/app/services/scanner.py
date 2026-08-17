@@ -44,7 +44,8 @@ class MarketScanner:
         self.market_clock = market_clock
         self.max_concurrency = max(1, max_concurrency)
         self.symbol_timeout_seconds = max(0.1, symbol_timeout_seconds)
-        self.settings = settings or Settings()
+        provider_settings = getattr(market_data, "settings", None)
+        self.settings = settings or provider_settings or Settings()
         self.latest_snapshot = ScannerSnapshot()
 
     async def scan(
