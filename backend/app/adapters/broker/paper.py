@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 
@@ -34,6 +35,9 @@ class PaperBroker(BrokerAdapter):
         self.slippage_bps = slippage_bps
         self.stale_after_seconds = stale_after_seconds
         self.max_fill_participation = max_fill_participation
+        # Parallel analysis may produce simultaneous order attempts. Keep the final admission,
+        # buying-power check, fill, and portfolio mutation in one atomic async critical section.
+        self._order_lock = asyncio.Lock()
 
     def set_quote(self, quote: Quote) -> None:
         self.quotes[quote.symbol] = quote
@@ -55,8 +59,14 @@ class PaperBroker(BrokerAdapter):
     def snapshot_state(self) -> dict[str, object]:
         return {
             "account": self.account.model_dump(mode="json"),
-            "positions": {symbol: position.model_dump(mode="json") for symbol, position in self.positions.items()},
-            "orders": {order_id: order.model_dump(mode="json") for order_id, order in self.orders.items()},
+            "positions": {
+                symbol: position.model_dump(mode="json")
+                for symbol, position in self.positions.items()
+            },
+            "orders": {
+                order_id: order.model_dump(mode="json")
+                for order_id, order in self.orders.items()
+            },
             "realized_pnl": self.realized_pnl,
             "client_order_ids": sorted(self.client_order_ids),
             "peak_equity": self.peak_equity,
@@ -82,7 +92,9 @@ class PaperBroker(BrokerAdapter):
             }
         self.realized_pnl = float(state.get("realized_pnl") or self.account.realized_pnl or 0)
         self.client_order_ids = set(state.get("client_order_ids") or [])
-        self.peak_equity = float(state.get("peak_equity") or self.account.equity or self.starting_equity)
+        self.peak_equity = float(
+            state.get("peak_equity") or self.account.equity or self.starting_equity
+        )
 
     async def get_account(self) -> AccountSnapshot:
         exposure = sum(position.qty * position.market_price for position in self.positions.values())
@@ -114,9 +126,18 @@ class PaperBroker(BrokerAdapter):
 
     async def get_market_clock(self) -> dict[str, object]:
         now = self.now_provider()
-        return {"is_open": self.market_open, "timestamp": now.isoformat(), "next_open": None, "next_close": None}
+        return {
+            "is_open": self.market_open,
+            "timestamp": now.isoformat(),
+            "next_open": None,
+            "next_close": None,
+        }
 
     async def submit_order(self, order: Order) -> Order:
+        async with self._order_lock:
+            return await self._submit_order_locked(order)
+
+    async def _submit_order_locked(self, order: Order) -> Order:
         order.status = OrderStatus.SUBMITTED
         order.submitted_at = self.now_provider()
         order.remaining_qty = order.qty
@@ -155,7 +176,9 @@ class PaperBroker(BrokerAdapter):
                 ) / total_qty
                 existing.qty = total_qty
                 existing.market_price = fill_price
-                existing.unrealized_pnl = (fill_price - existing.avg_entry_price) * existing.qty
+                existing.unrealized_pnl = (
+                    fill_price - existing.avg_entry_price
+                ) * existing.qty
             else:
                 self.positions[order.symbol] = Position(
                     symbol=order.symbol,
@@ -173,7 +196,9 @@ class PaperBroker(BrokerAdapter):
                 self.realized_pnl += (fill_price - existing.avg_entry_price) * sell_qty
                 existing.qty -= sell_qty
                 existing.market_price = fill_price
-                existing.unrealized_pnl = (fill_price - existing.avg_entry_price) * existing.qty
+                existing.unrealized_pnl = (
+                    fill_price - existing.avg_entry_price
+                ) * existing.qty
                 if existing.qty <= 0:
                     self.positions.pop(order.symbol, None)
             else:
@@ -184,7 +209,9 @@ class PaperBroker(BrokerAdapter):
 
         order.filled_qty = round(fill_qty, 6)
         order.remaining_qty = max(0.0, round(order.qty - fill_qty, 6))
-        order.status = OrderStatus.FILLED if order.remaining_qty == 0 else OrderStatus.PARTIALLY_FILLED
+        order.status = (
+            OrderStatus.FILLED if order.remaining_qty == 0 else OrderStatus.PARTIALLY_FILLED
+        )
         order.filled_at = self.now_provider()
         order.filled_avg_price = fill_price
         order.slippage = round(abs(fill_price - quote.last), 4)
@@ -203,7 +230,11 @@ class PaperBroker(BrokerAdapter):
 
     async def cancel_all_orders(self) -> None:
         for order in self.orders.values():
-            if order.status not in {OrderStatus.FILLED, OrderStatus.CANCELED, OrderStatus.REJECTED}:
+            if order.status not in {
+                OrderStatus.FILLED,
+                OrderStatus.CANCELED,
+                OrderStatus.REJECTED,
+            }:
                 order.status = OrderStatus.CANCELED
 
     async def close_position(self, symbol: str) -> Order | None:
@@ -261,9 +292,17 @@ class PaperBroker(BrokerAdapter):
         if order.order_type == OrderType.MARKETABLE_LIMIT:
             if order.side == OrderSide.BUY:
                 candidate = round(quote.ask * (1 + slippage), 2)
-                return candidate if order.limit_price is None or candidate <= order.limit_price else None
+                return (
+                    candidate
+                    if order.limit_price is None or candidate <= order.limit_price
+                    else None
+                )
             candidate = round(quote.bid * (1 - slippage), 2)
-            return candidate if order.limit_price is None or candidate >= order.limit_price else None
+            return (
+                candidate
+                if order.limit_price is None or candidate >= order.limit_price
+                else None
+            )
 
         if order.order_type == OrderType.LIMIT:
             if order.limit_price is None:
@@ -290,7 +329,10 @@ class PaperBroker(BrokerAdapter):
             )
             if not triggered:
                 return None
-            return self._fill_price(order.model_copy(update={"order_type": OrderType.MARKET}), quote)
+            return self._fill_price(
+                order.model_copy(update={"order_type": OrderType.MARKET}),
+                quote,
+            )
 
         if order.order_type == OrderType.STOP_LIMIT:
             if order.stop_price is None or order.limit_price is None:
@@ -303,7 +345,10 @@ class PaperBroker(BrokerAdapter):
             )
             if not triggered:
                 return None
-            return self._fill_price(order.model_copy(update={"order_type": OrderType.LIMIT}), quote)
+            return self._fill_price(
+                order.model_copy(update={"order_type": OrderType.LIMIT}),
+                quote,
+            )
 
         return None
 
