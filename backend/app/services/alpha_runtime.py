@@ -6,13 +6,16 @@ from typing import Any
 from app.adapters.broker.paper import PaperBroker
 from app.config import Settings
 from app.services.alpha_brain import AlphaIntelligenceBrain
-from app.services.alpha_scanner import build_alpha_scanner
-from app.services.alpha_traders import AlphaPaperTrader, AlphaReplayTrader
+from app.services.alpha_calibration import (
+    CalibratedAlphaReplayTrader,
+    build_calibrated_alpha_scanner,
+)
+from app.services.alpha_traders import AlphaPaperTrader
 from app.services.alpha_validation import AlphaBlindValidationEngine
 
 
 async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
-    """Install Alpha components before NancyRuntime initialization without relaxing hard risk."""
+    """Install calibrated Alpha components without relaxing any hard risk control."""
     if getattr(runtime, "alpha_installed", False):
         return
 
@@ -27,7 +30,7 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
     runtime.alpha = paper_alpha
     runtime.replay_alpha = replay_alpha
     runtime.validation = AlphaBlindValidationEngine(settings, runtime.repository)
-    runtime.scanner = build_alpha_scanner(runtime.market_data, settings, paper_alpha)
+    runtime.scanner = build_calibrated_alpha_scanner(runtime.market_data, settings, paper_alpha)
     runtime.paper_session = AlphaPaperTrader(
         settings=settings,
         broker=runtime.broker,
@@ -39,7 +42,7 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
         analytics=runtime.analytics,
         alpha=paper_alpha,
     )
-    runtime.replay_session = AlphaReplayTrader(
+    runtime.replay_session = CalibratedAlphaReplayTrader(
         settings=settings,
         risk=runtime.risk,
         execution=runtime.execution,
@@ -53,22 +56,32 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
     async def activate_full_market_alpha(self):
         capability = await original_activate_full()
         if capability.full_market_scanner:
-            self.scanner = build_alpha_scanner(self.market_data, self.settings, self.alpha)
+            self.scanner = build_calibrated_alpha_scanner(
+                self.market_data,
+                self.settings,
+                self.alpha,
+            )
             self.paper_session.market_data = self.market_data
             self.paper_session.scanner = self.scanner
         return capability
 
     async def set_basic_market_data_alpha(self):
         capability = await original_set_basic()
-        self.scanner = build_alpha_scanner(self.market_data, self.settings, self.alpha)
+        self.scanner = build_calibrated_alpha_scanner(
+            self.market_data,
+            self.settings,
+            self.alpha,
+        )
         self.paper_session.market_data = self.market_data
         self.paper_session.scanner = self.scanner
         return capability
 
     async def alpha_status(self):
         account = await self.broker.get_account()
+        calibration = getattr(self.scanner, "calibration_status", None)
         return {
             "paper": self.alpha.status(account),
+            "calibration": calibration() if callable(calibration) else {},
             "replay": self.replay_alpha.status(),
             "validation": getattr(self.validation, "last_alpha_status", {}),
             "live_trading_enabled": self.settings.nancy_live_trading_enabled,
@@ -88,12 +101,12 @@ async def start_alpha_paper_validation(
     runtime: Any,
     starting_balance: float = 2000.0,
 ) -> dict[str, object]:
-    """Keep Alpha active during the existing 30-60 day paper-validation workflow."""
+    """Keep calibrated Alpha active during the 30-60 day paper-validation workflow."""
     await runtime.paper_session.stop(generate_report=False)
     config = runtime.validation.config_freezer.freeze(
         starting_balance=starting_balance,
         deterministic_seed=42,
-        data_provider="real_time_paper_alpha",
+        data_provider="real_time_paper_alpha_calibrated",
     )
     await runtime.repository.save_validation_config(config)
     runtime.broker = PaperBroker(
@@ -124,6 +137,7 @@ async def start_alpha_paper_validation(
             "manual_trade_selection_allowed": False,
             "live_trading_enabled": False,
             "alpha_brain_enabled": True,
+            "alpha_calibration_enabled": runtime.settings.nancy_alpha_calibration_enabled,
         },
     }
     saved = await runtime.repository.save_paper_validation(
