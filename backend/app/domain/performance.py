@@ -18,7 +18,7 @@ def completed_trade_ledger(journal: list[TradeJournalEntry]) -> list[CompletedTr
             continue
         fees = round(_fees(entry), 4)
         slippage = round(_slippage(entry), 4)
-        net_pnl = round(entry.realized_pnl, 2)
+        net_pnl = round(_fill_based_net_pnl(entry), 4)
         ledger.append(
             CompletedTradeLedgerEntry(
                 journal_id=entry.id,
@@ -29,7 +29,7 @@ def completed_trade_ledger(journal: list[TradeJournalEntry]) -> list[CompletedTr
                 opened_at=entry.timestamp,
                 closed_at=_closed_at(entry),
                 quantity=entry.quantity,
-                gross_pnl=round(net_pnl + fees, 2),
+                gross_pnl=round(net_pnl + fees, 4),
                 fees=fees,
                 net_pnl=net_pnl,
                 slippage=slippage,
@@ -66,7 +66,12 @@ def opportunity_accounting(journal: list[TradeJournalEntry]) -> OpportunityAccou
         bucket["suppressed"] = max(int(bucket["suppressed"]), suppressed)
         if entry.decision == JournalDecision.REJECTED:
             bucket["rejected"] = True
-        if entry.decision in {JournalDecision.APPROVED, JournalDecision.ENTERED, JournalDecision.MANAGED, JournalDecision.EXITED}:
+        if entry.decision in {
+            JournalDecision.APPROVED,
+            JournalDecision.ENTERED,
+            JournalDecision.MANAGED,
+            JournalDecision.EXITED,
+        }:
             bucket["approved"] = True
         if entry.decision == JournalDecision.EXITED:
             bucket["executed"] = True
@@ -124,6 +129,55 @@ def assert_reconciled(reconciliation: PerformanceReconciliation) -> None:
         )
 
 
+def _fill_based_net_pnl(entry: TradeJournalEntry) -> float:
+    """Reconstruct closed-trade P/L from actual fills instead of rounded journal totals.
+
+    This keeps partial exits and pyramids internally consistent with broker cash accounting.
+    If the fill history is incomplete or does not net to a closed position, fail safely back
+    to the journal's realized P/L rather than inventing a result.
+    """
+    orders: list[dict] = []
+    if isinstance(entry.actual_fill, dict) and entry.actual_fill:
+        orders.append(entry.actual_fill)
+    orders.extend(
+        order
+        for action in entry.management_actions
+        if (order := _action_order(action))
+    )
+    exit_order = _exit_order(entry)
+    if exit_order:
+        orders.append(exit_order)
+
+    cashflow = 0.0
+    net_qty = 0.0
+    buy_seen = False
+    sell_seen = False
+    usable_fills = 0
+    for order in orders:
+        qty = _order_value(order, "filled_qty")
+        price = _order_value(order, "filled_avg_price")
+        if qty <= 0 or price <= 0:
+            continue
+        side = str(order.get("side") or "").lower()
+        fees = _order_value(order, "fees")
+        if "buy" in side:
+            cashflow -= qty * price
+            net_qty += qty
+            buy_seen = True
+        elif "sell" in side:
+            cashflow += qty * price
+            net_qty -= qty
+            sell_seen = True
+        else:
+            continue
+        cashflow -= fees
+        usable_fills += 1
+
+    if usable_fills >= 2 and buy_seen and sell_seen and abs(net_qty) <= 1e-4:
+        return cashflow
+    return float(entry.realized_pnl or 0.0)
+
+
 def _composite_key(entry: TradeJournalEntry) -> tuple[str | None, str, str]:
     day = entry.timestamp.date().isoformat()
     return entry.session_id, day, entry.ticker
@@ -139,15 +193,22 @@ def _closed_at(entry: TradeJournalEntry) -> datetime:
 
 
 def _fees(entry: TradeJournalEntry) -> float:
-    return _order_value(entry.actual_fill, "fees") + sum(
-        _order_value(_action_order(action), "fees") for action in entry.management_actions
-    ) + _order_value(_exit_order(entry), "fees")
+    return (
+        _order_value(entry.actual_fill, "fees")
+        + sum(_order_value(_action_order(action), "fees") for action in entry.management_actions)
+        + _order_value(_exit_order(entry), "fees")
+    )
 
 
 def _slippage(entry: TradeJournalEntry) -> float:
-    return float(entry.slippage or 0.0) + sum(
-        _order_value(_action_order(action), "slippage") for action in entry.management_actions
-    ) + _order_value(_exit_order(entry), "slippage")
+    return (
+        float(entry.slippage or 0.0)
+        + sum(
+            _order_value(_action_order(action), "slippage")
+            for action in entry.management_actions
+        )
+        + _order_value(_exit_order(entry), "slippage")
+    )
 
 
 def _action_order(action: dict) -> dict:
