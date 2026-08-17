@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     nancy_max_trades_per_day: int = 4
     nancy_max_exceptional_trades_per_day: int = 2
     nancy_exceptional_trade_min_expected_reward_usd: float = 500.0
+    nancy_min_independent_confirmation_clusters: int = 2
+    nancy_symbol_reentry_cooldown_minutes: int = 60
     nancy_max_simultaneous_positions: int = 3
     nancy_max_portfolio_exposure_pct: float = 0.90
     nancy_max_position_concentration_pct: float = 0.38

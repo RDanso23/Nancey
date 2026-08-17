@@ -1,5 +1,5 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.base import MarketDataProvider
@@ -67,6 +67,7 @@ class AutonomousPaperTrader:
         )
         self.positions: dict[str, ManagedPosition] = {}
         self.journal_cache: dict[str, TradeJournalEntry] = {}
+        self.last_exit_at: dict[str, object] = {}
         self._task: asyncio.Task[None] | None = None
 
     async def reconcile_on_startup(self) -> None:
@@ -86,6 +87,12 @@ class AutonomousPaperTrader:
             self.status.risk_events = latest.risk_events
             self.status.state = PaperSessionState.STOPPED
             self.status.last_action = "reconciled"
+            for entry in await self.repository.list_journal(latest.session_id, limit=1000):
+                if entry.exit and entry.exit.get("timestamp"):
+                    try:
+                        self.last_exit_at[entry.ticker] = datetime.fromisoformat(str(entry.exit["timestamp"]))
+                    except ValueError:
+                        continue
 
         for managed in restored_positions:
             if managed.qty <= 0 or managed.entry_price <= 0:
@@ -313,6 +320,12 @@ class AutonomousPaperTrader:
 
     async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:
         self.status.nancy_state = NancyState.EVALUATING
+        now = utc_now()
+        last_exit = self.last_exit_at.get(opportunity.symbol)
+        if isinstance(last_exit, datetime) and now < last_exit + timedelta(minutes=self.settings.nancy_symbol_reentry_cooldown_minutes):
+            reason = "Same-symbol re-entry cooldown active"
+            await self._journal_rejection(opportunity, [reason])
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
         self.status.last_action = "evaluating"
         if opportunity.data_freshness.stale:
             await self._journal_rejection(opportunity, ["Data stale"])
@@ -659,9 +672,10 @@ class AutonomousPaperTrader:
 
         managed.qty = 0.0
         managed.last_action = reason
+        exit_time = utc_now()
         if journal:
             journal.decision = JournalDecision.EXITED
-            journal.exit = {"reason": reason, "order": order.model_dump(mode="json"), "price": exit_price}
+            journal.exit = {"reason": reason, "order": order.model_dump(mode="json"), "price": exit_price, "timestamp": exit_time.isoformat()}
             journal.realized_pnl = round(journal.realized_pnl + realized, 2)
             journal.pnl_pct = round((exit_price - managed.entry_price) / managed.entry_price, 4)
             journal.max_favorable_excursion = round(managed.max_favorable_excursion, 2)
@@ -671,6 +685,7 @@ class AutonomousPaperTrader:
             await self.repository.update_journal(journal)
         await self.repository.close_position(managed)
         self.positions.pop(managed.symbol, None)
+        self.last_exit_at[managed.symbol] = exit_time
         return PositionManagementDecision(
             symbol=managed.symbol,
             action="exit",

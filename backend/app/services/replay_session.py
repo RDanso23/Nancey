@@ -1,6 +1,6 @@
 import asyncio
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.replay import HistoricalReplayProvider
@@ -83,6 +83,7 @@ class ReplayPracticeTrader:
         self.scanner: MarketScanner | None = None
         self.positions: dict[str, ManagedPosition] = {}
         self.journal_cache: dict[str, TradeJournalEntry] = {}
+        self.last_exit_at: dict[str, datetime] = {}
         self.latest_snapshot = ScannerSnapshot()
         self.latest_report: ReplayDayReport | None = None
         self._task: asyncio.Task[None] | None = None
@@ -488,6 +489,12 @@ class ReplayPracticeTrader:
 
     async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:
         assert self.broker is not None
+        now = self.status.simulated_clock or utc_now()
+        last_exit = self.last_exit_at.get(opportunity.symbol)
+        if last_exit and now < last_exit + timedelta(minutes=self.settings.nancy_symbol_reentry_cooldown_minutes):
+            reason = "Same-symbol re-entry cooldown active"
+            await self._journal_rejection(opportunity, [reason])
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
         if opportunity.direction in OPTION_DIRECTIONS and not self.status.options_data_available:
             reason = "Historical options contract data unavailable for Replay Practice"
             await self._journal_rejection(
@@ -847,6 +854,7 @@ class ReplayPracticeTrader:
             await self.repository.update_replay_journal(journal)
         await self.repository.close_replay_position(managed)
         self.positions.pop(managed.symbol, None)
+        self.last_exit_at[managed.symbol] = current
         return PositionManagementDecision(
             symbol=managed.symbol,
             action="exit",
@@ -1023,6 +1031,7 @@ class ReplayPracticeTrader:
         )
         self.positions = {}
         self.journal_cache = {}
+        self.last_exit_at = {}
 
     def _apply_replay_context(
         self,

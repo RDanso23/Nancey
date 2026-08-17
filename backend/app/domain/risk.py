@@ -131,6 +131,17 @@ class RiskManager:
             reasons.append("Risk Meter too high for new entries")
         if opportunity.score < 70:
             reasons.append("Opportunity Score below minimum")
+        confirmation_count = getattr(opportunity, "independent_confirmation_count", None)
+        has_scanner_evidence = bool(
+            getattr(opportunity, "raw_strategy_signals", [])
+            or getattr(opportunity, "confirming_signals", [])
+        )
+        if (
+            has_scanner_evidence
+            and confirmation_count is not None
+            and confirmation_count < self.settings.nancy_min_independent_confirmation_clusters
+        ):
+            reasons.append("Insufficient independent confirmation clusters")
         if drawdown_mode == DrawdownMode.CAUTION and opportunity.score < 78:
             reasons.append("Caution drawdown mode requires Opportunity Score >= 78")
         if drawdown_mode == DrawdownMode.DEFENSIVE and opportunity.score < 88:

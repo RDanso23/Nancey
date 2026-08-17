@@ -87,6 +87,12 @@ def signal_family(strategy: str) -> SignalFamily:
     return STRATEGY_FAMILIES.get(strategy, SignalFamily.CHART_PATTERN)
 
 
+def confirmation_cluster(family: SignalFamily) -> str:
+    if family in {SignalFamily.MOMENTUM, SignalFamily.TREND, SignalFamily.RELATIVE_STRENGTH}:
+        return "directional_trend"
+    return family.value
+
+
 def _side(direction: SignalDirection) -> str:
     if direction in BULLISH_DIRECTIONS:
         return "bullish"
@@ -210,8 +216,8 @@ class CompositeOpportunityEngine:
                 2,
             )
 
-        confirming_families = {signal.family for signal in confirming}
-        independent_count = len(confirming_families)
+        confirming_clusters = {confirmation_cluster(signal.family) for signal in confirming}
+        independent_count = len(confirming_clusters)
         duplicate_signal_count = max(0, len(confirming) - independent_count)
         conflict_penalty = min(42.0, len(conflict_messages) * 10.0 + len(conflicting) * 2.0)
         duplicate_penalty = min(18.0, duplicate_signal_count * 1.5)
@@ -492,7 +498,7 @@ class CompositeOpportunityEngine:
         conflict_messages: list[str],
     ) -> str:
         confirmations = (
-            ", ".join(sorted({signal.family.value.replace("_", " ") for signal in confirming}))
+            ", ".join(sorted({confirmation_cluster(signal.family).replace("_", " ") for signal in confirming}))
             or "no independent confirmation"
         )
         conflicts = ", ".join(sorted({signal.strategy.replace("_", " ") for signal in conflicting}))

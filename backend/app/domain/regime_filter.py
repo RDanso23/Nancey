@@ -2,7 +2,6 @@ from dataclasses import dataclass
 
 from app.domain.enums import SignalDirection
 from app.domain.schemas import Bar
-from app.domain.trend import TrendIntelligenceEngine
 
 BULLISH_DIRECTIONS = {SignalDirection.LONG, SignalDirection.LONG_CALL, SignalDirection.DEBIT_CALL_SPREAD}
 
@@ -27,18 +26,22 @@ class EntryRegimeAssessment:
         }
 
 
-def _trend_score(symbol: str, bars: list[Bar]) -> int:
-    if len(bars) < 3:
+def _trend_score(bars: list[Bar]) -> int:
+    if len(bars) < 10:
         return 50
-    frames = {
-        "1m": bars[-30:],
-        "5m": bars[-45::5] or bars,
-        "15m": bars[-60::15] or bars,
-        "1h": bars[-60::30] or bars,
-        "daily": bars,
-        "weekly": bars,
-    }
-    return TrendIntelligenceEngine().score(symbol, frames).score
+    closes = [bar.close for bar in bars]
+    first = closes[0]
+    last = closes[-1]
+    fast = sum(closes[-5:]) / min(5, len(closes))
+    slow_window = closes[-20:]
+    slow = sum(slow_window) / len(slow_window)
+    session_return = (last / first - 1.0) if first > 0 else 0.0
+    score = 50.0
+    score += max(-20.0, min(20.0, session_return / 0.005 * 20.0))
+    slow_gap = (last / slow - 1.0) if slow > 0 else 0.0
+    score += max(-15.0, min(15.0, slow_gap / 0.003 * 15.0))
+    score += 10.0 if fast > slow else -10.0 if fast < slow else 0.0
+    return max(0, min(100, round(score)))
 
 
 def _range_pct(bars: list[Bar]) -> float:
@@ -62,24 +65,24 @@ async def assess_entry_regime(
     if direction not in BULLISH_DIRECTIONS:
         return EntryRegimeAssessment(True, "non-long", "Broad-market long gate not applicable", 50, 0.0, 0.75)
 
-    spy = await market_data.get_bars("SPY", limit=60)
-    qqq = await market_data.get_bars("QQQ", limit=60)
+    spy = await market_data.get_bars("SPY", limit=120)
+    qqq = await market_data.get_bars("QQQ", limit=120)
     if len(spy) < 10 or len(qqq) < 10:
         return EntryRegimeAssessment(False, "insufficient", "Insufficient point-in-time SPY/QQQ bars for market regime confirmation", 0, 0.0, 0.0)
 
-    market_score = round((_trend_score("SPY", spy) + _trend_score("QQQ", qqq)) / 2)
+    market_score = round((_trend_score(spy) + _trend_score(qqq)) / 2)
     recent_range = max(_range_pct(spy), _range_pct(qqq))
 
-    if market_score <= 42:
+    if market_score <= 45:
         return EntryRegimeAssessment(False, "bearish", f"Broad-market trend score {market_score} blocks new long momentum entries", market_score, recent_range, 0.0)
-    if market_score < 52 and opportunity_score < 88:
-        return EntryRegimeAssessment(False, "mixed-bearish", f"Mixed/bearish market score {market_score} requires Opportunity Score >= 88", market_score, recent_range, 0.0)
-    if recent_range < 0.0035 and relative_volume < 1.5 and opportunity_score < 92:
-        return EntryRegimeAssessment(False, "low-activity", "Low broad-market range requires >=1.5x relative volume or Turbo-quality score", market_score, recent_range, 0.0)
+    if market_score < 55 and relative_volume < 1.5:
+        return EntryRegimeAssessment(False, "mixed-bearish", f"Mixed market score {market_score} requires >=1.5x relative volume", market_score, recent_range, 0.0)
+    if recent_range < 0.004 and relative_volume < 1.5:
+        return EntryRegimeAssessment(False, "low-activity", "Low broad-market range requires >=1.5x relative volume", market_score, recent_range, 0.0)
 
     size_multiplier = 1.0
     label = "supportive"
-    if market_score < 60:
+    if market_score < 62:
         size_multiplier = min(size_multiplier, 0.75)
         label = "mixed"
     if recent_range > 0.02:

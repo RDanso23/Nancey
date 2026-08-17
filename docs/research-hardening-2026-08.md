@@ -18,3 +18,9 @@ This pass separates correctness from profitability and keeps live trading locked
 - Internal replay capital is carried at full precision between sessions; display/report values may be rounded to cents.
 - ATR-style stop distance is bounded to avoid both unrealistically tight and excessively wide intraday stops.
 - Pyramiding is high-conviction-only and remains subject to portfolio, concentration, sector, buying-power and drawdown gates.
+
+## Independent evidence and churn control
+
+- Momentum, trend and relative-strength are treated as one directional-trend confirmation cluster rather than three independent confirmations. A tradable composite needs at least two independent clusters.
+- A symbol that fully exits is blocked from immediate re-entry for 60 minutes. The purpose is to reduce repeated stop-out/re-entry churn, not to raise the daily trade cap.
+- The broad-market gate uses only the actually visible intraday SPY/QQQ bars; it does not manufacture pseudo higher-timeframe bars from one-minute data.
