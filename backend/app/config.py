@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     nancy_env: str = "development"
     nancy_secret_key: SecretStr = Field(default=SecretStr("change-me-before-live"))
+    nancy_api_mutation_token: SecretStr | None = None
     nancy_database_url: str = "sqlite+aiosqlite:///./nancy.db"
     nancy_redis_url: str = "redis://localhost:6379/0"
     nancy_trading_mode: Literal["paper", "live"] = "paper"
@@ -60,6 +61,7 @@ class Settings(BaseSettings):
     nancy_signal_family_cap_relative_strength: float = 12.0
     nancy_signal_family_cap_vwap: float = 10.0
     nancy_ai_daily_spend_limit_usd: float = 10.0
+    nancy_openai_model: str = "gpt-5.6"
 
     alpaca_paper_api_key: SecretStr | None = None
     alpaca_paper_secret_key: SecretStr | None = None
@@ -79,6 +81,12 @@ class Settings(BaseSettings):
     @property
     def is_paper_configured(self) -> bool:
         return bool(self.alpaca_paper_api_key and self.alpaca_paper_secret_key)
+
+    @property
+    def mutation_auth_required(self) -> bool:
+        return self.nancy_env.lower() not in {"development", "test"} or bool(
+            self.nancy_api_mutation_token
+        )
 
     @property
     def freshness_thresholds_seconds(self) -> dict[str, float]:
