@@ -31,6 +31,7 @@ class RuleBasedStrategy(BaseStrategy):
         forbidden_patterns: set[str] | None = None,
         max_trend: int | None = None,
         max_chart: int | None = None,
+        min_relative_strength: float | None = None,
     ):
         self.name = name
         self.min_trend = min_trend
@@ -41,6 +42,7 @@ class RuleBasedStrategy(BaseStrategy):
         self.forbidden_patterns = forbidden_patterns or set()
         self.max_trend = max_trend
         self.max_chart = max_chart
+        self.min_relative_strength = min_relative_strength
 
     def generate(self, context: StrategyContext) -> StrategySignal | None:
         quote = context.quote
@@ -50,6 +52,10 @@ class RuleBasedStrategy(BaseStrategy):
         volume_pass = quote.relative_volume >= self.min_relative_volume
         max_trend_pass = self.max_trend is None or context.trend.score <= self.max_trend
         max_chart_pass = self.max_chart is None or context.chart.score <= self.max_chart
+        relative_strength_pass = (
+            self.min_relative_strength is None
+            or context.trend.relative_strength >= self.min_relative_strength
+        )
         patterns_pass = self.required_patterns.issubset(patterns)
         forbidden_clear = not (self.forbidden_patterns & patterns)
         if not (
@@ -58,6 +64,7 @@ class RuleBasedStrategy(BaseStrategy):
             and volume_pass
             and max_trend_pass
             and max_chart_pass
+            and relative_strength_pass
             and patterns_pass
             and forbidden_clear
         ):
@@ -67,9 +74,18 @@ class RuleBasedStrategy(BaseStrategy):
         stop = round(quote.last * (1.04 if bearish else 0.96), 2)
         target = round(quote.last * (0.92 if bearish else 1.08), 2)
         directional_trend = 100 - context.trend.score if bearish else context.trend.score
+        relative_strength_bonus = (
+            max(0.0, context.trend.relative_strength) * 10.0
+            if self.min_relative_strength is not None and not bearish
+            else 0.0
+        )
         confidence = min(
             100,
-            int((directional_trend + context.chart.score) / 2 + quote.relative_volume * 3),
+            int(
+                (directional_trend + context.chart.score) / 2
+                + quote.relative_volume * 3
+                + relative_strength_bonus
+            ),
         )
         return StrategySignal(
             strategy=self.name,
@@ -145,7 +161,13 @@ class StrategyRegistry:
                 1.7,
                 required_patterns={"breakout_pressure"},
             ),
-            RuleBasedStrategy("relative-strength", 70, 58, 1.1),
+            RuleBasedStrategy(
+                "relative-strength",
+                70,
+                58,
+                1.1,
+                min_relative_strength=0.10,
+            ),
             RuleBasedStrategy(
                 "bullish-options-momentum",
                 74,
@@ -192,7 +214,11 @@ class StrategyRegistry:
             current.sample_size = metric.sample_size
             if metric.sample_size >= 30 and metric.expectancy < 0:
                 current.weight = max(0.25, current.weight * 0.7)
-            elif metric.sample_size >= 30 and metric.expectancy > 0 and metric.profit_factor >= 1.2:
+            elif (
+                metric.sample_size >= 30
+                and metric.expectancy > 0
+                and metric.profit_factor >= 1.2
+            ):
                 current.weight = min(1.5, current.weight * 1.1)
             if metric.drawdown > 0.15:
                 current.enabled = False
