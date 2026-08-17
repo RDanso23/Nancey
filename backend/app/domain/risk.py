@@ -27,7 +27,7 @@ class RiskManager:
         positions: list[Position],
         trades_today: int = 0,
         system_blockers: list[str] | None = None,
-        enforce_normal_trade_budget: bool = True,
+        enforce_normal_trade_budget: bool = False,
     ) -> RiskSnapshot:
         blockers = list(system_blockers or [])
         equity = max(account.equity, 1)
@@ -70,8 +70,8 @@ class RiskManager:
         if account.day_pnl / equity >= self.settings.nancy_profit_protection_start_pct:
             score += 10
 
-        # The absolute cap is never bypassable. The normal four-trade budget can be bypassed
-        # only inside approve_trade after an exceptional setup passes every stricter gate.
+        # The absolute cap is never bypassable. The normal four-trade budget is an admission
+        # rule, not market risk, so scanners do not inherit a fake risk penalty after trade four.
         if trades_today >= self.settings.nancy_max_trades_per_day:
             score += 35
             blockers.append("Maximum trades/day reached")
