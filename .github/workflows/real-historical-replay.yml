@@ -4,6 +4,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: real-historical-replay-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   jan-aug-real-replay:
     runs-on: ubuntu-latest
@@ -16,6 +20,7 @@ jobs:
       NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
       NANCY_REPLAY_ALPACA_FEED: sip
       NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
+      NANCY_REPLAY_REQUIRE_REAL_EXECUTION_QUOTES: 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -118,8 +123,11 @@ jobs:
                   "winning_trades": metrics.winning_trades,
                   "losing_trades": metrics.losing_trades,
                   "win_rate": metrics.win_rate,
+                  "average_winner": metrics.average_winner,
+                  "average_loser": metrics.average_loser,
                   "expectancy_per_trade": metrics.expectancy_per_trade,
                   "profit_factor": metrics.profit_factor,
+                  "average_holding_period_seconds": metrics.average_holding_period_seconds,
                   "maximum_drawdown": metrics.maximum_drawdown,
                   "maximum_drawdown_pct": metrics.maximum_drawdown_pct,
                   "rejected_opportunities": metrics.rejected_opportunities,
@@ -127,6 +135,8 @@ jobs:
                   "normal_turbo": metrics.normal_turbo_performance,
                   "strategy_pnl": metrics.performance_by_strategy,
                   "regime_pnl": metrics.performance_by_market_regime,
+                  "time_of_day_pnl": metrics.performance_by_time_of_day,
+                  "score_bucket_pnl": metrics.performance_by_opportunity_score_bucket,
                   "metrics_reconciled": result.data_quality.metrics_reconciled,
                   "reconciliation_error": result.data_quality.reconciliation_error,
                   "real_historical_data": result.data_quality.real_historical_data,
