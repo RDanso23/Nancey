@@ -8,6 +8,7 @@ import pandas as pd
 from app.adapters.market_data.alpaca import DEFAULT_SYMBOLS
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
+from app.domain.bar_utils import resample_bars
 from app.domain.enums import MarketDataMode
 from app.domain.schemas import Bar, DataCapability, MarketSessionStatus, Quote
 from app.services.market_clock import EASTERN, MarketClock
@@ -147,10 +148,22 @@ class HistoricalReplayProvider(MarketDataProvider):
         )
 
     async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
-        del timeframe
         await self.initialize()
         visible = self._visible_bars(symbol)
-        return visible[-limit:]
+        normalized = timeframe.lower().replace(" ", "")
+        if normalized in {"1min", "1t", "1m"}:
+            return visible[-limit:]
+        minutes = {
+            "5min": 5,
+            "5t": 5,
+            "15min": 15,
+            "15t": 15,
+            "1hour": 60,
+            "1h": 60,
+        }.get(normalized)
+        if minutes is None:
+            return []
+        return resample_bars(visible, minutes)[-limit:]
 
     def current_time(self) -> datetime:
         return self._simulated_clock

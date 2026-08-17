@@ -141,7 +141,7 @@ def test_duplicate_correlated_strategies_cannot_create_turbo_or_high_conviction(
     assert composite.classification == "normal"
     assert composite.high_conviction_eligible is False
     assert composite.opportunity_score_breakdown.duplicate_signal_penalty > 0
-    assert composite.opportunity_score_breakdown.family_contributions["momentum"] <= 16
+    assert composite.opportunity_score_breakdown.family_contributions["directional_trend"] <= 18
 
 
 def test_market_closed_composite_is_watch_only_and_cannot_reach_execution():

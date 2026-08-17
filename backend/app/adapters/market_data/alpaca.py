@@ -25,6 +25,10 @@ DEFAULT_SYMBOLS = [
 class AlpacaBasicProvider(MarketDataProvider):
     def __init__(self, settings: Settings):
         self.settings = settings
+        self.feed = settings.nancy_market_data_alpaca_feed
+        self.data_source_label = f"alpaca_{self.feed}_real" if settings.is_paper_configured else "deterministic_demo"
+        self._quote_cache: dict[str, tuple[datetime, Quote]] = {}
+        self._bars_cache: dict[tuple[str, str, int], tuple[datetime, list[Bar]]] = {}
 
     def _headers(self) -> dict[str, str] | None:
         if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
@@ -35,49 +39,83 @@ class AlpacaBasicProvider(MarketDataProvider):
         }
 
     async def capability(self) -> DataCapability:
+        real = self._headers() is not None
         return DataCapability(
             mode=MarketDataMode.BASIC,
-            full_consolidated_equities=False,
+            full_consolidated_equities=real and self.feed == "sip",
             real_time_options=False,
             full_market_scanner=False,
-            status_label="Active",
-            message="Basic data mode active. Whole-market and real-time options visibility are limited.",
+            status_label="Real Alpaca" if real else "Demo",
+            message=(
+                f"Real Alpaca {self.feed.upper()} stock data active."
+                if real
+                else "Deterministic demo market data active; not valid for profitability claims."
+            ),
         )
 
     async def list_tradable_symbols(self) -> list[str]:
         return DEFAULT_SYMBOLS
 
+    def _cache_fresh(self, fetched_at: datetime) -> bool:
+        return (datetime.now(tz=UTC) - fetched_at).total_seconds() < self.settings.nancy_market_data_cache_seconds
+
+    @staticmethod
+    def _timestamp(value: object) -> datetime:
+        timestamp = datetime.fromisoformat(str(value))
+        return timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC)
+
     async def get_quote(self, symbol: str) -> Quote:
+        cached = self._quote_cache.get(symbol)
+        if cached and self._cache_fresh(cached[0]):
+            return cached[1].model_copy(deep=True)
         headers = self._headers()
         if headers:
             try:
-                async with httpx.AsyncClient(
-                    base_url=self.settings.alpaca_market_data_base_url, timeout=8
-                ) as client:
-                    response = await client.get(f"/v2/stocks/{symbol}/quotes/latest", headers=headers)
+                async with httpx.AsyncClient(base_url=self.settings.alpaca_market_data_base_url, timeout=8) as client:
+                    response = await client.get(
+                        f"/v2/stocks/{symbol}/snapshot",
+                        params={"feed": self.feed},
+                        headers=headers,
+                    )
                     response.raise_for_status()
-                    quote = response.json().get("quote", {})
-                    bid = float(quote.get("bp") or 0)
-                    ask = float(quote.get("ap") or 0)
-                    if bid and ask:
-                        return Quote(
-                            symbol=symbol,
-                            bid=bid,
-                            ask=ask,
-                            last=round((bid + ask) / 2, 2),
-                            volume=250_000,
-                            avg_volume=500_000,
-                        )
-            except httpx.HTTPError as exc:
+                    payload = response.json()
+                latest_quote = payload.get("latestQuote") or {}
+                latest_trade = payload.get("latestTrade") or {}
+                daily_bar = payload.get("dailyBar") or {}
+                previous_bar = payload.get("prevDailyBar") or {}
+                minute_bar = payload.get("minuteBar") or {}
+                bid = float(latest_quote.get("bp") or 0)
+                ask = float(latest_quote.get("ap") or 0)
+                last = float(latest_trade.get("p") or minute_bar.get("c") or ((bid + ask) / 2 if bid and ask else 0))
+                source_timestamp = latest_quote.get("t") or latest_trade.get("t") or minute_bar.get("t")
+                volume = int(daily_bar.get("v") or minute_bar.get("v") or 0)
+                prior_volume = int(previous_bar.get("v") or volume or 1)
+                if bid > 0 and ask > 0 and last > 0 and source_timestamp:
+                    quote = Quote(
+                        symbol=symbol,
+                        bid=bid,
+                        ask=ask,
+                        last=last,
+                        volume=max(1, volume),
+                        avg_volume=max(1, prior_volume),
+                        timestamp=self._timestamp(source_timestamp),
+                    )
+                    self._quote_cache[symbol] = (datetime.now(tz=UTC), quote)
+                    return quote.model_copy(deep=True)
+            except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                 raise RuntimeError(
-                    f"Alpaca real quote request failed for {symbol}; demo fallback is disabled when credentials are configured."
+                    f"Alpaca real snapshot request failed for {symbol}; demo fallback is disabled when credentials are configured."
                 ) from exc
             raise RuntimeError(
-                f"Alpaca real quote response for {symbol} did not contain a usable bid/ask; demo fallback is disabled."
+                f"Alpaca real snapshot for {symbol} did not contain a usable quote/trade timestamp; demo fallback is disabled."
             )
         return self._demo_quote(symbol)
 
     async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
+        cache_key = (symbol, timeframe, limit)
+        cached = self._bars_cache.get(cache_key)
+        if cached and self._cache_fresh(cached[0]):
+            return list(cached[1])
         headers = self._headers()
         if headers:
             try:
@@ -86,16 +124,16 @@ class AlpacaBasicProvider(MarketDataProvider):
                 ) as client:
                     response = await client.get(
                         f"/v2/stocks/{symbol}/bars",
-                        params={"timeframe": timeframe, "limit": limit, "feed": "iex"},
+                        params={"timeframe": timeframe, "limit": limit, "feed": self.feed},
                         headers=headers,
                     )
                     response.raise_for_status()
                     payload = response.json().get("bars", [])
                     if payload:
-                        return [
+                        bars = [
                             Bar(
                                 symbol=symbol,
-                                timestamp=datetime.fromisoformat(item["t"]),
+                                timestamp=self._timestamp(item["t"]),
                                 open=float(item["o"]),
                                 high=float(item["h"]),
                                 low=float(item["l"]),
@@ -104,6 +142,8 @@ class AlpacaBasicProvider(MarketDataProvider):
                             )
                             for item in payload
                         ]
+                        self._bars_cache[cache_key] = (datetime.now(tz=UTC), bars)
+                        return list(bars)
             except httpx.HTTPError as exc:
                 raise RuntimeError(
                     f"Alpaca real bars request failed for {symbol}; demo fallback is disabled when credentials are configured."
@@ -204,8 +244,8 @@ class AlpacaFullMarketProvider(AlpacaBasicProvider):
             )
         try:
             async with httpx.AsyncClient(base_url=self.settings.alpaca_market_data_base_url, timeout=10) as client:
-                equities = await client.get("/v2/stocks/SPY/quotes/latest", headers=headers)
-                options = await client.get("/v1beta1/options/snapshots/SPY", headers=headers)
+                equities = await client.get("/v2/stocks/SPY/quotes/latest", params={"feed": "sip"}, headers=headers)
+                options = await client.get("/v1beta1/options/snapshots/SPY", params={"feed": "opra"}, headers=headers)
             return DataCapability(
                 mode=MarketDataMode.FULL_MARKET,
                 full_consolidated_equities=equities.status_code < 400,

@@ -1,5 +1,6 @@
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
+from app.domain.bar_utils import resample_bars
 from app.domain.chart import ChartIntelligenceEngine
 from app.domain.composite import CompositeOpportunityEngine
 from app.domain.enums import InformationStatus
@@ -16,6 +17,19 @@ from app.domain.scoring import OpportunityScorer
 from app.domain.strategies import StrategyContext, StrategyRegistry
 from app.domain.trend import TrendIntelligenceEngine
 from app.services.market_clock import MarketClock
+
+
+def _apply_real_minute_volume_context(quote, bars):
+    if len(bars) < 2:
+        return
+    previous = bars[-21:-1]
+    if not previous:
+        return
+    average = sum(bar.volume for bar in previous) / len(previous)
+    if average <= 0:
+        return
+    quote.volume = max(1, int(bars[-1].volume))
+    quote.avg_volume = max(1, int(average))
 
 DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER = {
     "earnings-momentum",
@@ -93,17 +107,19 @@ class MarketScanner:
             quote = await self.market_data.get_quote(symbol)
             if quote.last <= 3 or quote.spread_pct > 0.03 or quote.volume < 100_000:
                 continue
-            bars = await self.market_data.get_bars(symbol, limit=60)
+            bars = await self.market_data.get_bars(symbol, timeframe="1Min", limit=180)
+            if len(bars) < 3:
+                continue
+            _apply_real_minute_volume_context(quote, bars)
             bars_by_timeframe = {
                 "1m": bars[-30:],
-                "5m": bars[-45::5] or bars,
-                "15m": bars[-60::15] or bars,
-                "1h": bars[-60::30] or bars,
-                "daily": bars,
-                "weekly": bars,
+                "5m": resample_bars(bars, 5)[-18:],
+                "15m": resample_bars(bars, 15)[-12:],
+                "1h": resample_bars(bars, 60)[-6:],
             }
+            bars_by_timeframe = {name: frame for name, frame in bars_by_timeframe.items() if len(frame) >= 3}
             trend = self.trend_engine.score(symbol, bars_by_timeframe)
-            chart = self.chart_engine.analyze(symbol, bars)
+            chart = self.chart_engine.analyze(symbol, bars[-60:])
             context = StrategyContext(quote=quote, bars=bars, trend=trend, chart=chart)
             signals = [
                 signal
@@ -111,7 +127,7 @@ class MarketScanner:
                 if signal.strategy not in DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER
             ]
             provenance = InformationProvenance(
-                source="market_data:alpaca_or_demo",
+                source=getattr(self.market_data, "data_source_label", getattr(self.market_data, "historical_data_source", "market_data:unknown")),
                 public_status=InformationStatus.PUBLIC,
                 verification_status="verified_public_market_data",
                 reliability=0.65,
