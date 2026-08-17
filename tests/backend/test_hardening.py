@@ -1,7 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from pydantic import SecretStr
 
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
@@ -108,7 +107,6 @@ async def test_paper_broker_tracks_day_week_month_from_separate_baselines():
     assert account.day_pnl == 0
     assert account.week_pnl == 0
     assert account.month_pnl == 100
-
 
 
 def test_risk_concentration_uses_largest_position_and_sector_uses_dollars():
