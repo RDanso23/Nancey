@@ -7,6 +7,7 @@ from app.domain.schemas import Order, Quote
 
 @pytest.mark.asyncio
 async def test_paper_broker_partial_sell_leaves_residual_position():
+    # Regression: a partial liquidation must never be treated as a fully closed position.
     broker = PaperBroker(starting_equity=2000, max_fill_participation=0.001)
     quote = Quote(symbol="TEST", bid=99.9, ask=100.1, last=100, volume=1000, avg_volume=1000)
     broker.set_quote(quote)
