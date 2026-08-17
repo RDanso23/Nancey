@@ -51,6 +51,7 @@ class AlpacaLiveEventHub:
         self._symbols: set[str] = set()
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
+        self._spike_signal = asyncio.Event()
         self.last_error: str | None = None
         self.connected = False
 
@@ -72,6 +73,7 @@ class AlpacaLiveEventHub:
 
     async def stop(self) -> None:
         self._stop.set()
+        self._spike_signal.set()
         if self._task and not self._task.done():
             self._task.cancel()
             try:
@@ -102,7 +104,23 @@ class AlpacaLiveEventHub:
             for bucket, events in sorted(self._pending_spikes.items())
         ]
         self._pending_spikes.clear()
+        self._spike_signal.clear()
         return batches
+
+    async def wait_for_spikes(self, timeout_seconds: float) -> list[SpikeBatch]:
+        """Wake on a new spike batch, or return after the normal scan interval."""
+        if not self.enabled:
+            await asyncio.sleep(max(0.0, timeout_seconds))
+            return []
+        if self._pending_spikes:
+            return self.drain_spike_batches()
+        try:
+            await asyncio.wait_for(
+                self._spike_signal.wait(), timeout=max(0.01, timeout_seconds)
+            )
+        except TimeoutError:
+            return []
+        return self.drain_spike_batches()
 
     def ingest_messages(self, messages: list[dict]) -> None:
         """Parse Alpaca stream payloads. Public for deterministic unit tests."""
@@ -255,10 +273,11 @@ class AlpacaLiveEventHub:
         epoch_ms = int(bar.timestamp.timestamp() * 1000)
         bucket = epoch_ms // bucket_ms
         self._pending_spikes[bucket][symbol] = event
+        self._spike_signal.set()
 
     @staticmethod
     def _timestamp(value: object) -> datetime | None:
         if not value:
             return None
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value))
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
