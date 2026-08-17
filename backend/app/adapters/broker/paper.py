@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from app.adapters.broker.base import BrokerAdapter
 from app.domain.enums import OrderSide, OrderStatus, OrderType, TradingMode
@@ -420,7 +421,8 @@ class PaperBroker(BrokerAdapter):
         return round(fill_qty, 6)
 
     def _period_keys(self, value: datetime) -> dict[str, str]:
-        local_date = value.date()
+        market_time = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        local_date = market_time.astimezone(ZoneInfo("America/New_York")).date()
         iso_year, iso_week, _ = local_date.isocalendar()
         return {
             "day": local_date.isoformat(),
