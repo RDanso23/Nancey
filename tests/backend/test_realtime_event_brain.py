@@ -8,7 +8,13 @@ from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
 from app.domain.enums import PaperSessionState
 from app.services.realtime_event_brain import RealtimeEventBrain
-from app.services.scanner import build_default_scanner
+from app.services.scanner import MarketScanner, build_default_scanner
+from app.domain.chart import ChartIntelligenceEngine
+from app.domain.composite import CompositeOpportunityEngine
+from app.domain.provenance import InformationProvenanceEngine
+from app.domain.scoring import OpportunityScorer
+from app.domain.strategies import StrategyRegistry
+from app.domain.trend import TrendIntelligenceEngine
 
 
 class FakePaperSession:
@@ -120,3 +126,23 @@ def test_profit_objective_filters_weak_turbo_setups_without_forcing_trades():
     assert scanner._profit_quality_pass(strong)
     assert scanner._profit_quality_pass(limited_disagreement)
     assert not scanner._profit_quality_pass(split_signal)
+
+
+def test_scanner_inherits_provider_settings_when_not_explicitly_passed():
+    settings = Settings(
+        nancy_turbo_min_entry_score=76,
+        nancy_profit_quality_min_signal_consensus=0.60,
+    )
+    provider = AlpacaBasicProvider(settings)
+    scanner = MarketScanner(
+        market_data=provider,
+        strategies=StrategyRegistry(),
+        trend_engine=TrendIntelligenceEngine(),
+        chart_engine=ChartIntelligenceEngine(),
+        scorer=OpportunityScorer(InformationProvenanceEngine()),
+        composite_engine=CompositeOpportunityEngine(),
+    )
+
+    assert scanner.settings is settings
+    assert scanner.settings.nancy_turbo_min_entry_score == 76
+    assert scanner.settings.nancy_profit_quality_min_signal_consensus == 0.60
