@@ -39,7 +39,7 @@ jobs:
           PY
 
       - name: Ruff changed code
-        run: ruff check app ../tests/backend/test_strategy_conflict_deadlock.py ../tests/backend/test_catalyst_scoring.py ../tests/backend/test_replay_close_management.py ../tests/backend/test_real_historical_replay.py ../tests/backend/test_hardening.py ../tests/backend/test_security_ai_hardening.py
+        run: ruff check app ../tests/backend/test_strategy_conflict_deadlock.py ../tests/backend/test_catalyst_scoring.py ../tests/backend/test_replay_close_management.py ../tests/backend/test_real_historical_replay.py ../tests/backend/test_paper_session_v02.py ../tests/backend/test_hardening.py ../tests/backend/test_security_ai_hardening.py
 
       - name: Pytest
         run: pytest -q
