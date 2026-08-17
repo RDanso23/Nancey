@@ -1,0 +1,140 @@
+name: Real Historical Replay
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  jan-aug-real-replay:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+      NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
+      NANCY_REPLAY_ALPACA_FEED: iex
+      NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend
+        run: python -m pip install -e '.[dev]'
+
+      - name: Check Alpaca credentials
+        id: credentials
+        shell: bash
+        run: |
+          if [[ -n "$ALPACA_PAPER_API_KEY" && -n "$ALPACA_PAPER_SECRET_KEY" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Alpaca credentials are configured; real historical replay will run."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "REAL_REPLAY_SKIPPED=GitHub secrets ALPACA_PAPER_API_KEY / ALPACA_PAPER_SECRET_KEY are not configured."
+          fi
+
+      - name: Initialize replay database
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+
+          asyncio.run(main())
+          PY
+
+      - name: Verify real Alpaca bar access
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date
+
+          from app.adapters.market_data.replay import HistoricalReplayProvider
+          from app.config import Settings
+
+          async def main():
+              provider = HistoricalReplayProvider(Settings(), date(2026, 1, 2))
+              await provider.initialize()
+              bars = await provider.get_bars("SPY", limit=5)
+              if not bars:
+                  raise RuntimeError("No real SPY bars returned by Alpaca")
+              print(f"REAL_BAR_CHECK=source:{provider.historical_data_source},bars:{len(bars)},last:{bars[-1].timestamp.isoformat()}")
+
+          asyncio.run(main())
+          PY
+
+      - name: Run January-August real historical research replay
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          python - <<'PY'
+          import asyncio
+          import json
+          from datetime import date
+
+          from app.config import Settings
+          from app.domain.schemas import ValidationRunRequest
+          from app.domain.validation import BlindValidationEngine
+          from app.persistence.journal import JournalRepository
+
+          async def main():
+              settings = Settings(nancy_paper_slippage_bps=8)
+              result = await BlindValidationEngine(settings, JournalRepository()).run_blind_historical(
+                  ValidationRunRequest(
+                      start_date=date(2026, 1, 2),
+                      end_date=date(2026, 8, 14),
+                      starting_balance=2000,
+                      official=False,
+                      tick_minutes=15,
+                      label="Jan-Aug real Alpaca historical research replay",
+                  )
+              )
+              metrics = result.metrics
+              payload = {
+                  "status": result.status.value,
+                  "start_date": result.start_date.isoformat(),
+                  "end_date": result.end_date.isoformat(),
+                  "sessions": len(result.daily_results),
+                  "starting_balance": metrics.starting_balance,
+                  "ending_balance": metrics.ending_balance,
+                  "net_pnl": metrics.net_pnl,
+                  "return_pct": metrics.return_pct,
+                  "total_trades": metrics.total_trades,
+                  "winning_trades": metrics.winning_trades,
+                  "losing_trades": metrics.losing_trades,
+                  "win_rate": metrics.win_rate,
+                  "expectancy_per_trade": metrics.expectancy_per_trade,
+                  "profit_factor": metrics.profit_factor,
+                  "maximum_drawdown": metrics.maximum_drawdown,
+                  "maximum_drawdown_pct": metrics.maximum_drawdown_pct,
+                  "rejected_opportunities": metrics.rejected_opportunities,
+                  "high_conviction": metrics.high_conviction_performance,
+                  "normal_turbo": metrics.normal_turbo_performance,
+                  "strategy_pnl": metrics.performance_by_strategy,
+                  "regime_pnl": metrics.performance_by_market_regime,
+                  "metrics_reconciled": result.data_quality.metrics_reconciled,
+                  "reconciliation_error": result.data_quality.reconciliation_error,
+                  "real_historical_data": result.data_quality.real_historical_data,
+                  "data_quality_notes": result.data_quality.notes,
+                  "modeling_substitutions": result.data_quality.substitutions_modeling,
+                  "failure_reasons": result.failure_reasons,
+              }
+              print("NANCY_REAL_HISTORICAL_REPLAY=" + json.dumps(payload, sort_keys=True))
+
+          asyncio.run(main())
+          PY
