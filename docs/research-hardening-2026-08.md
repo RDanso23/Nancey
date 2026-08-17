@@ -24,3 +24,4 @@ This pass separates correctness from profitability and keeps live trading locked
 - Momentum, trend and relative-strength are treated as one directional-trend confirmation cluster rather than three independent confirmations. A tradable composite needs at least two independent clusters.
 - A symbol that fully exits is blocked from immediate re-entry for 60 minutes. The purpose is to reduce repeated stop-out/re-entry churn, not to raise the daily trade cap.
 - The broad-market gate uses only the actually visible intraday SPY/QQQ bars; it does not manufacture pseudo higher-timeframe bars from one-minute data.
+- The independent-confirmation gate is enforced when an opportunity contains real scanner signal evidence; evidence-less test fixtures remain available for isolated engine tests such as restart recovery and daily trade-cap behavior.
