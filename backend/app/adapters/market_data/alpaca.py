@@ -4,6 +4,7 @@ from math import sin
 import httpx
 
 from app.adapters.market_data.base import MarketDataProvider
+from app.adapters.market_data.streaming import AlpacaLiveEventHub, SpikeBatch
 from app.config import Settings
 from app.domain.enums import MarketDataMode
 from app.domain.schemas import Bar, DataCapability, Quote
@@ -29,6 +30,7 @@ class AlpacaBasicProvider(MarketDataProvider):
         self.data_source_label = f"alpaca_{self.feed}_real" if settings.is_paper_configured else "deterministic_demo"
         self._quote_cache: dict[str, tuple[datetime, Quote]] = {}
         self._bars_cache: dict[tuple[str, str, int], tuple[datetime, list[Bar]]] = {}
+        self.stream_hub = AlpacaLiveEventHub(settings)
 
     def _headers(self) -> dict[str, str] | None:
         if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
@@ -38,8 +40,13 @@ class AlpacaBasicProvider(MarketDataProvider):
             "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value(),
         }
 
+    async def _ensure_stream(self) -> None:
+        if self.stream_hub.enabled:
+            await self.stream_hub.start(DEFAULT_SYMBOLS)
+
     async def capability(self) -> DataCapability:
         real = self._headers() is not None
+        stream_note = " WebSocket perception enabled." if real and self.settings.nancy_live_stream_enabled else ""
         return DataCapability(
             mode=MarketDataMode.BASIC,
             full_consolidated_equities=real and self.feed == "sip",
@@ -47,13 +54,14 @@ class AlpacaBasicProvider(MarketDataProvider):
             full_market_scanner=False,
             status_label="Real Alpaca" if real else "Demo",
             message=(
-                f"Real Alpaca {self.feed.upper()} stock data active."
+                f"Real Alpaca {self.feed.upper()} stock data active.{stream_note}"
                 if real
                 else "Deterministic demo market data active; not valid for profitability claims."
             ),
         )
 
     async def list_tradable_symbols(self) -> list[str]:
+        await self._ensure_stream()
         return DEFAULT_SYMBOLS
 
     def _cache_fresh(self, fetched_at: datetime) -> bool:
@@ -64,10 +72,33 @@ class AlpacaBasicProvider(MarketDataProvider):
         timestamp = datetime.fromisoformat(str(value))
         return timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC)
 
+    def _with_stream_quote(self, quote: Quote) -> Quote:
+        state = self.stream_hub.quote_state(quote.symbol)
+        if not state or not state.timestamp:
+            return quote
+        age = (datetime.now(tz=UTC) - state.timestamp.astimezone(UTC)).total_seconds()
+        if age > self.settings.nancy_paper_stale_quote_seconds:
+            return quote
+        bid = state.bid if state.bid > 0 else quote.bid
+        ask = state.ask if state.ask > 0 else quote.ask
+        last = state.last if state.last > 0 else quote.last
+        if bid <= 0 or ask <= 0 or last <= 0:
+            return quote
+        return Quote(
+            symbol=quote.symbol,
+            bid=bid,
+            ask=ask,
+            last=last,
+            volume=quote.volume,
+            avg_volume=quote.avg_volume,
+            timestamp=state.timestamp,
+        )
+
     async def get_quote(self, symbol: str) -> Quote:
+        await self._ensure_stream()
         cached = self._quote_cache.get(symbol)
         if cached and self._cache_fresh(cached[0]):
-            return cached[1].model_copy(deep=True)
+            return self._with_stream_quote(cached[1].model_copy(deep=True))
         headers = self._headers()
         if headers:
             try:
@@ -101,7 +132,7 @@ class AlpacaBasicProvider(MarketDataProvider):
                         timestamp=self._timestamp(source_timestamp),
                     )
                     self._quote_cache[symbol] = (datetime.now(tz=UTC), quote)
-                    return quote.model_copy(deep=True)
+                    return self._with_stream_quote(quote.model_copy(deep=True))
             except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                 raise RuntimeError(
                     f"Alpaca real snapshot request failed for {symbol}; demo fallback is disabled when credentials are configured."
@@ -112,10 +143,11 @@ class AlpacaBasicProvider(MarketDataProvider):
         return self._demo_quote(symbol)
 
     async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
+        await self._ensure_stream()
         cache_key = (symbol, timeframe, limit)
         cached = self._bars_cache.get(cache_key)
         if cached and self._cache_fresh(cached[0]):
-            return list(cached[1])
+            return self._merge_stream_bars(symbol, timeframe, list(cached[1]), limit)
         headers = self._headers()
         if headers:
             try:
@@ -143,7 +175,7 @@ class AlpacaBasicProvider(MarketDataProvider):
                             for item in payload
                         ]
                         self._bars_cache[cache_key] = (datetime.now(tz=UTC), bars)
-                        return list(bars)
+                        return self._merge_stream_bars(symbol, timeframe, list(bars), limit)
             except httpx.HTTPError as exc:
                 raise RuntimeError(
                     f"Alpaca real bars request failed for {symbol}; demo fallback is disabled when credentials are configured."
@@ -152,6 +184,23 @@ class AlpacaBasicProvider(MarketDataProvider):
                 f"Alpaca real bars response for {symbol} was empty; demo fallback is disabled."
             )
         return self._demo_bars(symbol, limit)
+
+    def _merge_stream_bars(
+        self, symbol: str, timeframe: str, bars: list[Bar], limit: int
+    ) -> list[Bar]:
+        normalized = timeframe.lower().replace(" ", "")
+        if normalized not in {"1min", "1m", "1t"}:
+            return bars[-limit:]
+        stream_bars = self.stream_hub.latest_stream_bars(symbol)
+        if not stream_bars:
+            return bars[-limit:]
+        by_timestamp = {bar.timestamp: bar for bar in bars}
+        for bar in stream_bars:
+            by_timestamp[bar.timestamp] = bar
+        return sorted(by_timestamp.values(), key=lambda item: item.timestamp)[-limit:]
+
+    def drain_spike_batches(self) -> list[SpikeBatch]:
+        return self.stream_hub.drain_spike_batches()
 
     async def entitlement_test(self) -> DataCapability:
         return await self.capability()
@@ -208,6 +257,7 @@ class AlpacaFullMarketProvider(AlpacaBasicProvider):
         )
 
     async def list_tradable_symbols(self) -> list[str]:
+        await self._ensure_stream()
         headers = self._headers()
         if headers:
             try:
