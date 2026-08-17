@@ -504,12 +504,19 @@ class AutonomousPaperTrader:
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=qty, order_type=OrderType.MARKET)
         )
+        realized = ((order.filled_avg_price or managed.current_price) - managed.entry_price) * order.filled_qty
         managed.qty = max(0, managed.qty - order.filled_qty)
         managed.partial_profit_taken = True
         managed.stop_price = max(managed.stop_price, managed.entry_price)
         managed.last_action = "partial_profit"
         await self.repository.upsert_position(managed, self.status.session_id)
-        await self._append_management_action(managed, "partial_profit", "Target reached; took partial and moved stop toward breakeven", order)
+        await self._append_management_action(
+            managed,
+            "partial_profit",
+            "Target reached; took partial and moved stop toward breakeven",
+            order,
+            realized_pnl=realized,
+        )
         return PositionManagementDecision(
             symbol=managed.symbol,
             action="partial_profit",
@@ -575,18 +582,60 @@ class AutonomousPaperTrader:
         )
 
     async def _exit_position(self, managed: ManagedPosition, reason: str) -> PositionManagementDecision:
+        requested_qty = managed.qty
         order = await self.broker.submit_order(
-            Order(symbol=managed.symbol, side=OrderSide.SELL, qty=managed.qty, order_type=OrderType.MARKET)
+            Order(symbol=managed.symbol, side=OrderSide.SELL, qty=requested_qty, order_type=OrderType.MARKET)
         )
+        if order.status not in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED} or order.filled_qty <= 0:
+            managed.last_action = "exit_rejected"
+            await self.repository.upsert_position(managed, self.status.session_id)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="exit_rejected",
+                reason=order.rejection_reason or f"{reason} exit received no fill",
+                qty=0,
+                order=order,
+                price=managed.current_price,
+            )
+
         exit_price = order.filled_avg_price or managed.current_price
         realized = (exit_price - managed.entry_price) * order.filled_qty
         managed.current_price = exit_price
-        managed.last_action = reason
+        remaining_qty = max(0.0, requested_qty - order.filled_qty)
         journal = await self._load_journal(managed.journal_id)
+
+        if remaining_qty > 1e-6:
+            managed.qty = remaining_qty
+            managed.last_action = f"{reason}_partial_exit"
+            await self.repository.upsert_position(managed, self.status.session_id)
+            if journal:
+                journal.decision = JournalDecision.MANAGED
+                journal.realized_pnl = round(journal.realized_pnl + realized, 2)
+                journal.management_actions.append(
+                    {
+                        "action": f"{reason}_partial_exit",
+                        "reason": "Exit order partially filled; residual position remains managed",
+                        "order": order.model_dump(mode="json"),
+                        "realized_pnl": round(realized, 2),
+                        "timestamp": utc_now().isoformat(),
+                    }
+                )
+                await self.repository.update_journal(journal)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="partial_exit",
+                reason=f"{reason} partially filled; residual remains open",
+                qty=order.filled_qty,
+                order=order,
+                price=exit_price,
+            )
+
+        managed.qty = 0.0
+        managed.last_action = reason
         if journal:
             journal.decision = JournalDecision.EXITED
             journal.exit = {"reason": reason, "order": order.model_dump(mode="json"), "price": exit_price}
-            journal.realized_pnl = round(realized, 2)
+            journal.realized_pnl = round(journal.realized_pnl + realized, 2)
             journal.pnl_pct = round((exit_price - managed.entry_price) / managed.entry_price, 4)
             journal.max_favorable_excursion = round(managed.max_favorable_excursion, 2)
             journal.max_adverse_excursion = round(managed.max_adverse_excursion, 2)
@@ -605,21 +654,37 @@ class AutonomousPaperTrader:
         )
 
     async def _exit_all_positions(self, reason: str) -> None:
-        for managed in list(self.positions.values()):
-            await self._exit_position(managed, reason)
+        for _ in range(100):
+            if not self.positions:
+                return
+            before = sum(managed.qty for managed in self.positions.values())
+            for managed in list(self.positions.values()):
+                await self._exit_position(managed, reason)
+            after = sum(managed.qty for managed in self.positions.values())
+            if after >= before - 1e-6:
+                break
+        if self.positions:
+            self.status.risk_events.append("Unable to fully liquidate all paper positions; residual exposure remains")
 
     async def _append_management_action(
-        self, managed: ManagedPosition, action: str, reason: str, order: Order | None = None
+        self,
+        managed: ManagedPosition,
+        action: str,
+        reason: str,
+        order: Order | None = None,
+        realized_pnl: float = 0.0,
     ) -> None:
         journal = await self._load_journal(managed.journal_id)
         if not journal:
             return
         journal.decision = JournalDecision.MANAGED
+        journal.realized_pnl = round(journal.realized_pnl + realized_pnl, 2)
         journal.management_actions.append(
             {
                 "action": action,
                 "reason": reason,
                 "order": order.model_dump(mode="json") if order else None,
+                "realized_pnl": round(realized_pnl, 2),
                 "timestamp": utc_now().isoformat(),
             }
         )

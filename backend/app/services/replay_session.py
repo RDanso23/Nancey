@@ -758,17 +758,61 @@ class ReplayPracticeTrader:
     async def _exit_position(self, managed: ManagedPosition, reason: str) -> PositionManagementDecision:
         assert self.broker is not None
         self.broker.set_market_open(True)
+        requested_qty = managed.qty
         order = await self.broker.submit_order(
-            Order(symbol=managed.symbol, side=OrderSide.SELL, qty=managed.qty, order_type=OrderType.MARKET)
+            Order(symbol=managed.symbol, side=OrderSide.SELL, qty=requested_qty, order_type=OrderType.MARKET)
         )
+        current = self.status.simulated_clock or utc_now()
+        if order.status not in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED} or order.filled_qty <= 0:
+            managed.last_action = "exit_rejected"
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="exit_rejected",
+                reason=order.rejection_reason or f"{reason} exit received no fill",
+                qty=0,
+                order=order,
+                price=managed.current_price,
+                timestamp=current,
+            )
+
         exit_price = order.filled_avg_price or managed.current_price
         realized = (exit_price - managed.entry_price) * order.filled_qty
         managed.current_price = exit_price
-        managed.last_action = reason
+        remaining_qty = max(0.0, requested_qty - order.filled_qty)
         journal = await self._load_journal(managed.journal_id)
+
+        if remaining_qty > 1e-6:
+            managed.qty = remaining_qty
+            managed.last_action = f"{reason}_partial_exit"
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            if journal:
+                journal.decision = JournalDecision.MANAGED
+                journal.realized_pnl = round(journal.realized_pnl + realized, 2)
+                journal.management_actions.append(
+                    {
+                        "action": f"{reason}_partial_exit",
+                        "reason": "Replay exit order partially filled; residual position remains managed",
+                        "order": order.model_dump(mode="json"),
+                        "realized_pnl": round(realized, 2),
+                        "timestamp": current.isoformat(),
+                    }
+                )
+                await self.repository.update_replay_journal(journal)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="partial_exit",
+                reason=f"{reason} partially filled; residual remains open",
+                qty=order.filled_qty,
+                order=order,
+                price=exit_price,
+                timestamp=current,
+            )
+
+        managed.qty = 0.0
+        managed.last_action = reason
         if journal:
             journal.decision = JournalDecision.EXITED
-            current = self.status.simulated_clock or utc_now()
             journal.exit = {"reason": reason, "order": order.model_dump(mode="json"), "price": exit_price, "timestamp": current.isoformat()}
             journal.realized_pnl = round(journal.realized_pnl + realized, 2)
             journal.pnl_pct = round((exit_price - managed.entry_price) / managed.entry_price, 4)
@@ -786,12 +830,21 @@ class ReplayPracticeTrader:
             qty=order.filled_qty,
             order=order,
             price=exit_price,
-            timestamp=self.status.simulated_clock or utc_now(),
+            timestamp=current,
         )
 
     async def _exit_all_positions(self, reason: str) -> None:
-        for managed in list(self.positions.values()):
-            await self._exit_position(managed, reason)
+        for _ in range(100):
+            if not self.positions:
+                return
+            before = sum(managed.qty for managed in self.positions.values())
+            for managed in list(self.positions.values()):
+                await self._exit_position(managed, reason)
+            after = sum(managed.qty for managed in self.positions.values())
+            if after >= before - 1e-6:
+                break
+        if self.positions:
+            self.status.risk_events.append("Unable to fully liquidate all replay positions; residual exposure remains")
 
     async def _append_management_action(
         self,
