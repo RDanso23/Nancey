@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
 from app.domain.chart import ChartIntelligenceEngine
@@ -151,8 +149,6 @@ class AlphaMarketScanner(MarketScanner):
         if not bool(getattr(self.settings, "nancy_alpha_brain_enabled", True)):
             return True
 
-        # The composite/risk path owns the initial stop. Alpha may protect profits after
-        # entry, but it does not shrink a newly approved stop before the thesis is proven.
         baseline_stop = opportunity.stop
         assessment = self.alpha.apply_assessment(opportunity)
         if baseline_stop and opportunity.proposed_entry:
@@ -206,8 +202,6 @@ class AlphaMarketScanner(MarketScanner):
         has_structure = "vwap" in tokens or "breakout" in tokens
         has_verified_catalyst = catalyst["aligned_score"] >= 55
 
-        # Momentum needs an observable market structure or a real catalyst. Trend and
-        # relative strength alone are context, not an entry trigger.
         unstructured_momentum = (
             "momentum" in tokens
             and not has_structure
@@ -307,8 +301,6 @@ class AlphaMarketScanner(MarketScanner):
             if signal.strategy in CATALYST_STRATEGIES and not aligned:
                 continue
             if signal.strategy == "relative-strength" and not bool(true_rs["passes"]):
-                # A strategy called relative-strength must beat the actual SPY/QQQ
-                # benchmark at the decision timestamp. No benchmark means no signal.
                 continue
             if aligned:
                 signal.metadata["catalyst_verified"] = True
