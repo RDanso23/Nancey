@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from app.domain.enums import SignalDirection
 from app.domain.schemas import Bar, ChartSignal, Quote, StrategyMetric, StrategySignal, TrendScore
 
-
 OPTION_DIRECTIONS = {
     SignalDirection.LONG_CALL,
     SignalDirection.LONG_PUT,

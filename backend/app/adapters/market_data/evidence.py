@@ -8,7 +8,6 @@ from app.adapters.market_data.alpaca import DEFAULT_SYMBOLS
 from app.config import Settings
 from app.domain.enums import SignalDirection
 
-
 MATERIAL_POSITIVE = {
     "beats",
     "beat estimates",
@@ -218,7 +217,7 @@ class PublicEvidenceEngine:
                 payload = response.json()
                 page = payload.get("news") or []
                 if not isinstance(page, list):
-                    raise RuntimeError("Alpaca news response had an unexpected format")
+                    raise TypeError("Alpaca news response had an unexpected format")
                 items.extend(item for item in page if isinstance(item, dict))
                 page_token = payload.get("next_page_token")
                 if not page_token:

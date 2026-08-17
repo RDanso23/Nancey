@@ -248,6 +248,13 @@ class ReplayPracticeTrader:
         self.status.market_status = self.status.market_session.label
         self.broker.set_market_open(self.status.market_session.orders_allowed)
 
+        scan_task = (
+            asyncio.create_task(self.scan_snapshot(limit=30))
+            if self.status.market_session.orders_allowed
+            else None
+        )
+        # Position management and market perception run concurrently. The scanner does not
+        # mutate broker state; final entry approval still re-reads account/positions serially.
         await self._manage_positions()
         account = await self.broker.get_account()
         risk_snapshot = self.risk.snapshot(
@@ -268,12 +275,19 @@ class ReplayPracticeTrader:
             }
             triggered = next((item for item in risk_snapshot.blockers if item in hard_halts), None)
             if triggered:
+                if scan_task is not None and not scan_task.done():
+                    scan_task.cancel()
+                    await asyncio.gather(scan_task, return_exceptions=True)
                 await self.emergency_halt()
                 return {"action": "halted", "reason": triggered}
 
+        pre_scanned = await scan_task if scan_task is not None else None
         entries: list[dict[str, object]] = []
         if self.status.state == ReplaySessionState.RUNNING and self.status.market_session.orders_allowed:
-            entries = await self._scan_and_enter(account)
+            entries = await self._scan_and_enter(
+                account,
+                opportunities=pre_scanned.opportunities if pre_scanned is not None else None,
+            )
         elif self.status.state == ReplaySessionState.RUNNING:
             self.status.nancy_state = NancyState.MARKET_CLOSED
             self.status.last_action = "historical_market_closed_watch"
@@ -472,10 +486,16 @@ class ReplayPracticeTrader:
             self.status.risk_events.append("Replay failed closed: maximum tick guard reached")
             await self._save_status()
 
-    async def _scan_and_enter(self, account: AccountSnapshot) -> list[dict[str, object]]:
+    async def _scan_and_enter(
+        self,
+        account: AccountSnapshot,
+        opportunities: list[CompositeOpportunity] | None = None,
+    ) -> list[dict[str, object]]:
         assert self.broker is not None
+        del account
         open_symbols = set(self.positions)
-        opportunities = (await self.scan_snapshot(limit=30)).opportunities
+        if opportunities is None:
+            opportunities = (await self.scan_snapshot(limit=30)).opportunities
         results: list[dict[str, object]] = []
         for opportunity in opportunities:
             if opportunity.symbol in open_symbols:
@@ -495,6 +515,13 @@ class ReplayPracticeTrader:
             reason = "Same-symbol re-entry cooldown active"
             await self._journal_rejection(opportunity, [reason])
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
+        bounds = self.market_data.session_bounds() if self.market_data else None
+        if bounds and not opportunity.high_conviction_candidate:
+            minutes_to_close = (bounds[1] - now).total_seconds() / 60
+            if minutes_to_close < self.settings.nancy_min_minutes_to_close_for_new_trade:
+                reason = "Too little regular-session time remains for a new non-high-conviction trade"
+                await self._journal_rejection(opportunity, [reason])
+                return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
         if opportunity.direction in OPTION_DIRECTIONS and not self.status.options_data_available:
             reason = "Historical options contract data unavailable for Replay Practice"
             await self._journal_rejection(
@@ -517,10 +544,11 @@ class ReplayPracticeTrader:
             await self._journal_rejection(opportunity, [regime.reason])
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [regime.reason]}
 
-        self.broker.set_quote(opportunity.quote)
+        execution_quote = await self.market_data.get_execution_quote(opportunity.symbol)
+        self.broker.set_quote(execution_quote)
         account = await self.broker.get_account()
         positions = await self.broker.get_positions()
-        entry_price = opportunity.quote.ask
+        entry_price = execution_quote.ask
         symbol_bars = await self.market_data.get_bars(opportunity.symbol, limit=30)
         stop_distance_pct = adaptive_stop_distance_pct(
             symbol_bars, entry_price, high_conviction=opportunity.high_conviction_candidate
@@ -547,6 +575,7 @@ class ReplayPracticeTrader:
         )
         journal.scanner_context["replay_mode"] = True
         journal.scanner_context["market_regime_gate"] = regime.as_dict()
+        journal.scanner_context["execution_quote"] = execution_quote.model_dump(mode="json")
         if regime.size_multiplier < 1.0:
             journal.approval_reasons.append(
                 f"Market regime scaled position to {regime.size_multiplier:.0%}"
@@ -557,7 +586,7 @@ class ReplayPracticeTrader:
             await self.repository.append_replay_journal(journal)
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": approval.reasons}
 
-        execution = self.execution.plan_entry(opportunity.quote, opportunity.score)
+        execution = self.execution.plan_entry(execution_quote, opportunity.score)
         if not execution.order_type:
             journal.decision = JournalDecision.REJECTED
             journal.rejection_reasons.append(execution.reason)
@@ -565,7 +594,7 @@ class ReplayPracticeTrader:
             await self.repository.append_replay_journal(journal)
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [execution.reason]}
 
-        price = execution.limit_price or opportunity.quote.ask
+        price = execution.limit_price or execution_quote.ask
         qty = int((approval.max_position_value * regime.size_multiplier) / max(price, 1))
         if qty <= 0:
             journal.decision = JournalDecision.REJECTED
@@ -650,7 +679,7 @@ class ReplayPracticeTrader:
         assert self.market_data is not None and self.broker is not None
         decisions: list[PositionManagementDecision] = []
         for symbol, managed in list(self.positions.items()):
-            quote = await self.market_data.get_quote(symbol)
+            quote = await self.market_data.get_execution_quote(symbol)
             quote_age = (self.market_data.current_time() - quote.timestamp).total_seconds()
             if quote_age > self.settings.nancy_replay_stale_quote_seconds:
                 managed.last_action = "management_blocked_stale_quote"
@@ -693,6 +722,16 @@ class ReplayPracticeTrader:
                     decision = await self._partial_profit(managed)
                 else:
                     decision = await self._exit_position(managed, "target")
+            elif (
+                (self.market_data.current_time() - managed.opened_at)
+                >= timedelta(minutes=self.settings.nancy_stalled_trade_minutes)
+                and managed.max_favorable_excursion
+                < (managed.entry_price - managed.initial_stop_price)
+                * managed.qty
+                * self.settings.nancy_stalled_trade_min_mfe_r
+                and quote.last <= managed.entry_price * (1 + initial_risk_pct * 0.35)
+            ):
+                decision = await self._exit_position(managed, "stalled_trade")
             elif self.market_data.is_complete():
                 decision = await self._exit_position(managed, "replay_end_of_day")
             elif (
@@ -710,7 +749,10 @@ class ReplayPracticeTrader:
         return decisions
 
     async def _partial_profit(self, managed: ManagedPosition) -> PositionManagementDecision:
-        assert self.broker is not None
+        assert self.broker is not None and self.market_data is not None
+        execution_quote = await self.market_data.get_execution_quote(managed.symbol)
+        self.broker.set_quote(execution_quote)
+        managed.current_price = execution_quote.last
         qty = max(1, managed.qty // 2)
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=qty, order_type=OrderType.MARKET)
@@ -719,7 +761,11 @@ class ReplayPracticeTrader:
         managed.qty = max(0, managed.qty - order.filled_qty)
         managed.partial_profit_taken = True
         managed.stop_price = max(managed.stop_price, managed.entry_price)
-        managed.last_action = "partial_profit"
+        initial_risk = max(managed.entry_price - managed.initial_stop_price, managed.entry_price * 0.005)
+        managed.target_price = round(
+            managed.entry_price + initial_risk * self.settings.nancy_runner_target_r, 2
+        )
+        managed.last_action = "partial_profit_runner_active"
         await self.repository.upsert_replay_position(managed, self.status.session_id)
         await self._append_management_action(
             managed,
@@ -739,7 +785,10 @@ class ReplayPracticeTrader:
         )
 
     async def _pyramid(self, managed: ManagedPosition, reference_price: float) -> PositionManagementDecision:
-        assert self.broker is not None
+        assert self.broker is not None and self.market_data is not None
+        execution_quote = await self.market_data.get_execution_quote(managed.symbol)
+        self.broker.set_quote(execution_quote)
+        reference_price = execution_quote.ask
         account = await self.broker.get_account()
         risk_snapshot = self.risk.snapshot(account, await self.broker.get_positions(), self.status.trades_today, self.status.risk_events)
         if risk_snapshot.score >= 50:
@@ -787,8 +836,11 @@ class ReplayPracticeTrader:
         return PositionManagementDecision(symbol=managed.symbol, action="pyramided_winner", reason="Replay winner confirmed", qty=order.filled_qty, order=order, price=order.filled_avg_price)
 
     async def _exit_position(self, managed: ManagedPosition, reason: str) -> PositionManagementDecision:
-        assert self.broker is not None
+        assert self.broker is not None and self.market_data is not None
         self.broker.set_market_open(True)
+        execution_quote = await self.market_data.get_execution_quote(managed.symbol)
+        self.broker.set_quote(execution_quote)
+        managed.current_price = execution_quote.last
         requested_qty = managed.qty
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=requested_qty, order_type=OrderType.MARKET)
