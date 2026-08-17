@@ -13,6 +13,7 @@ from app.domain.enums import (
     OrderStatus,
     OrderType,
     PaperSessionState,
+    SignalDirection,
 )
 from app.domain.execution import ExecutionIntelligenceEngine
 from app.domain.risk import RiskManager, sector_for_symbol
@@ -32,6 +33,15 @@ from app.domain.schemas import (
 )
 from app.persistence.journal import AnalyticsEngine, JournalRepository
 from app.services.scanner import MarketScanner
+
+
+UNSUPPORTED_PAPER_DIRECTIONS = {
+    SignalDirection.SHORT,
+    SignalDirection.LONG_CALL,
+    SignalDirection.LONG_PUT,
+    SignalDirection.DEBIT_CALL_SPREAD,
+    SignalDirection.DEBIT_PUT_SPREAD,
+}
 
 
 class AutonomousPaperTrader:
@@ -316,6 +326,13 @@ class AutonomousPaperTrader:
         return results
 
     async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:
+        if opportunity.direction in UNSUPPORTED_PAPER_DIRECTIONS:
+            reason = (
+                f"{opportunity.direction.value} execution is unavailable in autonomous paper mode; "
+                "underlying stock substitution is prohibited"
+            )
+            await self._journal_rejection(opportunity, [reason])
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
         self.status.nancy_state = NancyState.EVALUATING
         self.status.last_action = "evaluating"
         if opportunity.data_freshness.stale:

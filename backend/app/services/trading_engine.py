@@ -279,7 +279,15 @@ class NancyRuntime:
         health = await self.health_checks()
         checks = [
             HealthCheck(name="valid_live_broker_credentials", ok=self.settings.is_live_configured, detail="Separate live credentials configured" if self.settings.is_live_configured else "Missing live credentials"),
-            HealthCheck(name="user_authentication", ok=True, detail="Session architecture present; production IdP/passkey integration required"),
+            HealthCheck(
+                name="user_authentication",
+                ok=self.settings.mutation_token_configured,
+                detail=(
+                    "Operator mutation token configured"
+                    if self.settings.mutation_token_configured
+                    else "Operator authentication token not configured"
+                ),
+            ),
             HealthCheck(name="risk_limits", ok=True, detail="Hard risk limits configured"),
             HealthCheck(name="system_health", ok=all(item.ok for item in health), detail="Health checks completed"),
             HealthCheck(name="broker_reconciliation", ok=False, detail="Live reconciliation not run in development"),
