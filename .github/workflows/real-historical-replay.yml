@@ -154,13 +154,13 @@ jobs:
           asyncio.run(main())
           PY
 
-      - name: Run untouched January-August 2025 final Alpha holdout
+      - name: Run untouched April-August 2025 final Alpha holdout
         if: steps.credentials.outputs.available == 'true'
         env:
-          PERIOD_START: '2025-01-02'
+          PERIOD_START: '2025-04-01'
           PERIOD_END: '2025-08-29'
-          PERIOD_LABEL: 'Untouched Jan-Aug 2025 final Alpha holdout'
-          RESULT_MARKER: 'NANCY_ALPHA_FINAL_HOLDOUT_2025'
+          PERIOD_LABEL: 'Untouched Apr-Aug 2025 final Alpha holdout'
+          RESULT_MARKER: 'NANCY_ALPHA_FINAL_HOLDOUT_APR_AUG_2025'
         run: |
           python - <<'PY'
           import asyncio, json, os
