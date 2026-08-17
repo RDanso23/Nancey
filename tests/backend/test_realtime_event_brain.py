@@ -46,10 +46,10 @@ async def test_price_spike_updates_cache_and_emits_immediate_trigger():
     brain = RealtimeEventBrain(settings, provider, session)  # type: ignore[arg-type]
     now = datetime.now(tz=UTC)
 
-    await brain._handle_message(  # noqa: SLF001
+    await brain._handle_message(
         {"T": "q", "S": "NVDA", "bp": 99.95, "ap": 100.05, "t": now.isoformat()}
     )
-    await brain._handle_message(  # noqa: SLF001
+    await brain._handle_message(
         {
             "T": "q",
             "S": "NVDA",
@@ -76,7 +76,7 @@ async def test_event_and_scheduled_ticks_share_one_serialized_gate():
     provider = AlpacaBasicProvider(settings)
     session = FakePaperSession()
     brain = RealtimeEventBrain(settings, provider, session)  # type: ignore[arg-type]
-    brain._install_serialized_tick()  # noqa: SLF001
+    brain._install_serialized_tick()
 
     await asyncio.gather(session.tick(), session.tick(), session.tick())
 
@@ -117,6 +117,6 @@ def test_profit_objective_filters_weak_turbo_setups_without_forcing_trades():
         conflicting_signals=[object()],
     )
 
-    assert not scanner._profit_quality_pass(weak)  # noqa: SLF001
-    assert scanner._profit_quality_pass(strong)  # noqa: SLF001
-    assert not scanner._profit_quality_pass(conflicted)  # noqa: SLF001
+    assert not scanner._profit_quality_pass(weak)
+    assert scanner._profit_quality_pass(strong)
+    assert not scanner._profit_quality_pass(conflicted)
