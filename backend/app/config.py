@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     nancy_market_data_mode: Literal["basic", "full_market"] = "basic"
     nancy_market_data_alpaca_feed: Literal["iex", "sip", "delayed_sip"] = "iex"
     nancy_market_data_cache_seconds: float = 10.0
+    nancy_live_stream_enabled: bool = True
     nancy_parallel_scan_concurrency: int = Field(default=12, ge=1, le=64)
     nancy_parallel_scan_failure_ratio_halt: float = Field(default=0.50, ge=0.10, le=1.0)
     nancy_simultaneous_event_window_ms: int = Field(default=250, ge=0, le=5000)
