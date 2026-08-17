@@ -95,34 +95,49 @@ class AlphaMarketScanner(MarketScanner):
             and strategy_stats.profit_factor < 0.90
         )
 
-        # Intraday low-energy guard uses only bars visible at decision time. It applies
-        # to unstructured momentum/trend combinations, not VWAP/breakout or real catalyst
-        # setups, so Nancy avoids manufacturing momentum from quiet tape.
         feature = self.alpha.features.get(opportunity.symbol, {})
         catalyst = self.alpha.catalyst_context(
             opportunity.symbol,
             opportunity.direction,
             opportunity.quote.timestamp,
         )
+        tokens = {part.strip() for part in opportunity.strategy.split(",") if part.strip()}
+        has_structure = "vwap" in tokens or "breakout" in tokens
+        has_verified_catalyst = catalyst["aligned_score"] >= 55
+
+        # Momentum needs an observable market structure or a real catalyst. Trend and
+        # relative strength alone are context, not an entry trigger; this avoids buying
+        # stretched/noisy continuation just because several correlated signals agree.
+        unstructured_momentum = (
+            "momentum" in tokens
+            and not has_structure
+            and not has_verified_catalyst
+        )
+
+        # Intraday low-energy guard uses only bars visible at decision time. It applies
+        # to unstructured momentum/trend combinations, not VWAP/breakout or real catalyst
+        # setups, so Nancy avoids manufacturing momentum from quiet tape.
         low_energy = (
             float(feature.get("atr_pct") or 0.0) <= 0.0025
             and float(feature.get("volume_accel") or 1.0) < 1.10
-            and catalyst["aligned_score"] < 55
+            and not has_verified_catalyst
         )
-        structured_setup = any(
-            token in opportunity.strategy for token in ("vwap", "breakout")
-        )
-        low_energy_block = low_energy and not structured_setup
+        low_energy_block = low_energy and not has_structure
 
         assessment.allowed = bool(
             assessment.allowed
             and assessment.expected_value_r
             >= float(getattr(self.settings, "nancy_alpha_min_expected_value_r", 0.08))
             and not strategy_suppressed
+            and not unstructured_momentum
             and not low_energy_block
         )
         if strategy_suppressed:
             assessment.reason = "learned negative strategy combination"
+        elif unstructured_momentum:
+            assessment.reason = (
+                "momentum requires VWAP, breakout structure, or verified public catalyst"
+            )
         elif low_energy_block:
             assessment.reason = "low-energy tape without structure or verified catalyst"
         elif assessment.allowed:
