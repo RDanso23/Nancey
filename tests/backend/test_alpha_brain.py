@@ -212,3 +212,76 @@ def test_small_or_mixed_sample_does_not_trigger_fast_suppression() -> None:
         gross_loss_r=1.6,
     )
     assert scanner._strategy_is_suppressed("relative_strength, trend, vwap") is False
+
+
+def test_continuation_context_requires_true_benchmark_outperformance() -> None:
+    scanner = object.__new__(AlphaMarketScanner)
+    scanner.settings = Settings()
+    feature = {
+        "benchmark_available": True,
+        "relative_strength_5m": 0.002,
+        "relative_strength_15m": 0.004,
+        "spy_return_15m": 0.001,
+        "qqq_return_15m": 0.0015,
+    }
+    assert scanner._continuation_context_pass(
+        {"momentum", "trend", "vwap"}, feature, False
+    ) is True
+
+    feature["benchmark_available"] = False
+    assert scanner._continuation_context_pass(
+        {"momentum", "trend", "vwap"}, feature, False
+    ) is False
+
+
+def test_continuation_context_rejects_weak_relative_strength() -> None:
+    scanner = object.__new__(AlphaMarketScanner)
+    scanner.settings = Settings()
+    feature = {
+        "benchmark_available": True,
+        "relative_strength_5m": -0.001,
+        "relative_strength_15m": 0.0005,
+        "spy_return_15m": 0.001,
+        "qqq_return_15m": 0.001,
+    }
+    assert scanner._continuation_context_pass(
+        {"breakout", "momentum", "trend"}, feature, False
+    ) is False
+
+
+def test_broad_selloff_requires_breakout_and_stronger_relative_strength() -> None:
+    scanner = object.__new__(AlphaMarketScanner)
+    scanner.settings = Settings()
+    feature = {
+        "benchmark_available": True,
+        "relative_strength_5m": 0.002,
+        "relative_strength_15m": 0.004,
+        "spy_return_15m": -0.003,
+        "qqq_return_15m": -0.0035,
+    }
+    assert scanner._continuation_context_pass(
+        {"momentum", "trend", "vwap"}, feature, False
+    ) is False
+    assert scanner._continuation_context_pass(
+        {"breakout", "momentum", "trend"}, feature, False
+    ) is True
+
+
+def test_verified_catalyst_bypasses_only_extra_selloff_requirement() -> None:
+    scanner = object.__new__(AlphaMarketScanner)
+    scanner.settings = Settings()
+    feature = {
+        "benchmark_available": True,
+        "relative_strength_5m": 0.001,
+        "relative_strength_15m": 0.002,
+        "spy_return_15m": -0.004,
+        "qqq_return_15m": -0.0045,
+    }
+    assert scanner._continuation_context_pass(
+        {"momentum", "trend", "vwap"}, feature, True
+    ) is True
+
+    feature["relative_strength_15m"] = 0.0002
+    assert scanner._continuation_context_pass(
+        {"momentum", "trend", "vwap"}, feature, True
+    ) is False
