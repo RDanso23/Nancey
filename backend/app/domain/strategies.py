@@ -10,6 +10,12 @@ class StrategyContext:
     bars: list[Bar]
     trend: TrendScore
     chart: ChartSignal
+    catalyst_score: int = 0
+    news_score: int = 0
+    earnings_score: int = 0
+    options_score: int = 0
+    options_execution_available: bool = False
+    option_contract_symbol: str | None = None
 
 
 class BaseStrategy:
@@ -32,6 +38,11 @@ class RuleBasedStrategy(BaseStrategy):
         max_trend: int | None = None,
         max_chart: int | None = None,
         min_relative_strength: float | None = None,
+        min_catalyst_score: int = 0,
+        min_news_score: int = 0,
+        min_earnings_score: int = 0,
+        min_options_score: int = 0,
+        require_options_execution: bool = False,
     ):
         self.name = name
         self.min_trend = min_trend
@@ -43,6 +54,11 @@ class RuleBasedStrategy(BaseStrategy):
         self.max_trend = max_trend
         self.max_chart = max_chart
         self.min_relative_strength = min_relative_strength
+        self.min_catalyst_score = min_catalyst_score
+        self.min_news_score = min_news_score
+        self.min_earnings_score = min_earnings_score
+        self.min_options_score = min_options_score
+        self.require_options_execution = require_options_execution
 
     def generate(self, context: StrategyContext) -> StrategySignal | None:
         quote = context.quote
@@ -58,6 +74,15 @@ class RuleBasedStrategy(BaseStrategy):
         )
         patterns_pass = self.required_patterns.issubset(patterns)
         forbidden_clear = not (self.forbidden_patterns & patterns)
+        evidence_pass = (
+            context.catalyst_score >= self.min_catalyst_score
+            and context.news_score >= self.min_news_score
+            and context.earnings_score >= self.min_earnings_score
+            and context.options_score >= self.min_options_score
+        )
+        options_pass = not self.require_options_execution or (
+            context.options_execution_available and bool(context.option_contract_symbol)
+        )
         if not (
             trend_pass
             and chart_pass
@@ -67,6 +92,8 @@ class RuleBasedStrategy(BaseStrategy):
             and relative_strength_pass
             and patterns_pass
             and forbidden_clear
+            and evidence_pass
+            and options_pass
         ):
             return None
 
@@ -79,14 +106,44 @@ class RuleBasedStrategy(BaseStrategy):
             if self.min_relative_strength is not None and not bearish
             else 0.0
         )
+        evidence_bonus = max(
+            context.catalyst_score,
+            context.news_score,
+            context.earnings_score,
+            context.options_score,
+        ) * 0.08
         confidence = min(
             100,
             int(
                 (directional_trend + context.chart.score) / 2
                 + quote.relative_volume * 3
                 + relative_strength_bonus
+                + evidence_bonus
             ),
         )
+        metadata: dict[str, object] = {}
+        if self.min_catalyst_score or self.min_news_score or self.min_earnings_score:
+            verified_score = max(
+                context.catalyst_score,
+                context.news_score,
+                context.earnings_score,
+            )
+            metadata.update(
+                {
+                    "catalyst_verified": verified_score > 0,
+                    "catalyst_score": verified_score,
+                    "news_score": context.news_score,
+                    "earnings_score": context.earnings_score,
+                }
+            )
+        if self.min_options_score:
+            metadata.update(
+                {
+                    "option_contract_symbol": context.option_contract_symbol,
+                    "options_score": context.options_score,
+                    "options_execution_available": context.options_execution_available,
+                }
+            )
         return StrategySignal(
             strategy=self.name,
             symbol=quote.symbol,
@@ -98,6 +155,7 @@ class RuleBasedStrategy(BaseStrategy):
             ),
             stop_price=stop,
             target_price=target,
+            metadata=metadata,
         )
 
 
@@ -151,9 +209,27 @@ class StrategyRegistry:
                 max_trend=58,
                 max_chart=64,
             ),
-            RuleBasedStrategy("earnings-momentum", 69, 64, 1.5),
-            RuleBasedStrategy("catalyst-momentum", 68, 62, 1.3),
-            RuleBasedStrategy("news-momentum", 68, 60, 1.4),
+            RuleBasedStrategy(
+                "earnings-momentum",
+                69,
+                64,
+                1.5,
+                min_earnings_score=60,
+            ),
+            RuleBasedStrategy(
+                "catalyst-momentum",
+                68,
+                62,
+                1.3,
+                min_catalyst_score=60,
+            ),
+            RuleBasedStrategy(
+                "news-momentum",
+                68,
+                60,
+                1.4,
+                min_news_score=60,
+            ),
             RuleBasedStrategy(
                 "volatility-breakout",
                 66,
@@ -175,6 +251,8 @@ class StrategyRegistry:
                 1.5,
                 SignalDirection.LONG_CALL,
                 required_patterns={"vwap_reclaim_or_hold"},
+                min_options_score=65,
+                require_options_execution=True,
             ),
             RuleBasedStrategy(
                 "bearish-options-momentum",
@@ -186,6 +264,8 @@ class StrategyRegistry:
                 forbidden_patterns={"breakout_pressure", "vwap_reclaim_or_hold"},
                 max_trend=40,
                 max_chart=60,
+                min_options_score=65,
+                require_options_execution=True,
             ),
         ]
         for strategy in self.strategies:
