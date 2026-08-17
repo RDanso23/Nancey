@@ -27,6 +27,7 @@ jobs:
         run: |
           python scripts/prepare_signal_risk_anchor.py
           python scripts/apply_signal_risk_integrity.py
+          python scripts/fix_signal_risk_tests.py
       - name: Install backend
         working-directory: backend
         run: python -m pip install -e '.[dev]'
