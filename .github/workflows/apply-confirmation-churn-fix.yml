@@ -26,34 +26,7 @@ jobs:
       - name: Apply structural signal and churn fixes
         run: |
           python scripts/apply_confirmation_churn_fix.py
-          sed -i '/confirming_families =/d' backend/app/domain/composite.py
-          python - <<'PY'
-          from pathlib import Path
-          path = Path('backend/app/domain/risk.py')
-          text = path.read_text()
-          old = '''        confirmation_count = getattr(opportunity, "independent_confirmation_count", None)
-        if (
-            confirmation_count is not None
-            and confirmation_count < self.settings.nancy_min_independent_confirmation_clusters
-        ):
-            reasons.append("Insufficient independent confirmation clusters")
-'''
-          new = '''        confirmation_count = getattr(opportunity, "independent_confirmation_count", None)
-        has_scanner_evidence = bool(
-            getattr(opportunity, "raw_strategy_signals", [])
-            or getattr(opportunity, "confirming_signals", [])
-        )
-        if (
-            has_scanner_evidence
-            and confirmation_count is not None
-            and confirmation_count < self.settings.nancy_min_independent_confirmation_clusters
-        ):
-            reasons.append("Insufficient independent confirmation clusters")
-'''
-          if old not in text:
-              raise RuntimeError('confirmation gate anchor missing')
-          path.write_text(text.replace(old, new, 1))
-          PY
+          python scripts/apply_confirmation_compat.py
       - name: Install backend
         working-directory: backend
         run: python -m pip install -e '.[dev]'
