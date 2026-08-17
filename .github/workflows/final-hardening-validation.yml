@@ -37,9 +37,14 @@ jobs:
           cache-dependency-path: backend/pyproject.toml
 
       - name: Install backend
+        id: install
+        continue-on-error: true
         run: python -m pip install -e '.[dev]'
 
       - name: Ruff product and hardening regressions
+        id: lint
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
         run: |
           ruff check app \
             ../tests/backend/test_strategy_conflict_deadlock.py \
@@ -55,6 +60,9 @@ jobs:
             ../tests/backend/test_signal_risk_integrity.py
 
       - name: Initialize clean test database
+        id: database
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
         run: |
           rm -f nancy.db
           python - <<'PY'
@@ -70,9 +78,15 @@ jobs:
           PY
 
       - name: Run complete backend test suite
+        id: tests
+        if: steps.install.outcome == 'success' && steps.database.outcome == 'success'
+        continue-on-error: true
         run: pytest -q
 
       - name: Verify SIP historical access
+        id: sip
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
         run: |
           python - <<'PY'
           import asyncio
@@ -93,12 +107,16 @@ jobs:
           asyncio.run(main())
           PY
 
-      - name: Run real SIP January-August validation and write receipt
+      - name: Run real SIP January-August validation
+        id: replay
+        if: steps.install.outcome == 'success' && steps.tests.outcome == 'success' && steps.sip.outcome == 'success'
+        continue-on-error: true
         run: |
           python - <<'PY'
           import asyncio
           import json
-          from datetime import date, datetime, UTC
+          import subprocess
+          from datetime import UTC, date, datetime
           from pathlib import Path
 
           from app.config import Settings
@@ -121,7 +139,7 @@ jobs:
               m = result.metrics
               receipt = {
                   'generated_at': datetime.now(tz=UTC).isoformat(),
-                  'validated_commit': __import__('subprocess').check_output(['git', 'rev-parse', 'HEAD'], cwd='..', text=True).strip(),
+                  'validated_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd='..', text=True).strip(),
                   'data_source': 'alpaca_sip_historical',
                   'real_historical_data': result.data_quality.real_historical_data,
                   'metrics_reconciled': result.data_quality.metrics_reconciled,
@@ -156,14 +174,54 @@ jobs:
                   and float(receipt['expectancy_per_trade']) > 0
                   and float(receipt['profit_factor']) > 1.0
               )
-              target = Path('../docs/final-validation-receipt.json')
-              target.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
-              print('FINAL_VALIDATION=' + json.dumps(receipt, sort_keys=True))
+              Path('../docs/final-validation-receipt.json').write_text(
+                  json.dumps(receipt, indent=2, sort_keys=True) + '\n'
+              )
 
           asyncio.run(main())
           PY
 
+      - name: Always write stage outcomes into receipt
+        if: always()
+        working-directory: .
+        env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          LINT_OUTCOME: ${{ steps.lint.outcome }}
+          DATABASE_OUTCOME: ${{ steps.database.outcome }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          SIP_OUTCOME: ${{ steps.sip.outcome }}
+          REPLAY_OUTCOME: ${{ steps.replay.outcome }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          from datetime import UTC, datetime
+          from pathlib import Path
+
+          path = Path('docs/final-validation-receipt.json')
+          receipt = json.loads(path.read_text()) if path.exists() else {}
+          receipt.setdefault('generated_at', datetime.now(tz=UTC).isoformat())
+          receipt.setdefault('validated_commit', subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip())
+          receipt['stage_outcomes'] = {
+              'install': os.environ['INSTALL_OUTCOME'],
+              'lint': os.environ['LINT_OUTCOME'],
+              'database': os.environ['DATABASE_OUTCOME'],
+              'tests': os.environ['TESTS_OUTCOME'],
+              'sip': os.environ['SIP_OUTCOME'],
+              'replay': os.environ['REPLAY_OUTCOME'],
+          }
+          receipt['pipeline_pass'] = all(
+              receipt['stage_outcomes'][name] == 'success'
+              for name in ('install', 'lint', 'database', 'tests', 'sip', 'replay')
+          )
+          receipt.setdefault('data_integrity_pass', False)
+          receipt.setdefault('strategy_positive', False)
+          path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
+          PY
+
       - name: Commit validation receipt
+        if: always()
         working-directory: .
         run: |
           git config user.name "github-actions[bot]"
@@ -172,13 +230,16 @@ jobs:
           git commit -m "Record final Nancy hardening validation receipt"
           git push origin HEAD:agent/nancy-hardening-pass
 
-      - name: Enforce data-integrity gate
+      - name: Enforce final validation gate
+        if: always()
         working-directory: .
         run: |
           python - <<'PY'
           import json
           from pathlib import Path
           receipt = json.loads(Path('docs/final-validation-receipt.json').read_text())
-          if not receipt['data_integrity_pass']:
+          if not receipt.get('pipeline_pass'):
+              raise SystemExit('Final validation pipeline failed; inspect receipt stage_outcomes')
+          if not receipt.get('data_integrity_pass'):
               raise SystemExit('Final validation failed data-integrity gate')
           PY
