@@ -1,0 +1,204 @@
+from __future__ import annotations
+
+from app.config import Settings
+from app.domain.enums import MarketDataMode, ReplaySessionState, ReplaySpeed
+from app.domain.execution import ExecutionIntelligenceEngine
+from app.domain.risk import RiskManager
+from app.domain.schemas import (
+    DataQualityReport,
+    EquityCurvePoint,
+    ReplayPracticeConfig,
+    TradeJournalEntry,
+    ValidationDailyResult,
+    ValidationRunRequest,
+    ValidationRunResult,
+)
+from app.domain.validation import BlindValidationEngine
+from app.persistence.journal import JournalRepository
+from app.services.alpha_brain import AlphaIntelligenceBrain
+from app.services.alpha_traders import AlphaReplayTrader
+from app.services.replay_session import ReplayPracticeTrader
+
+
+class SequentialAlphaReplayTrader(AlphaReplayTrader):
+    """Replay trader that keeps only knowledge learned from earlier simulated sessions."""
+
+    async def start(self, config: ReplayPracticeConfig):
+        # Bypass AlphaReplayTrader.start's single-session reset. The enclosing validation
+        # engine creates a fresh Alpha brain for the complete chronological run, so this
+        # carries only outcomes that occurred before the current simulated timestamp.
+        return await ReplayPracticeTrader.start(self, config)
+
+
+class AlphaBlindValidationEngine(BlindValidationEngine):
+    """Blind historical validation that exercises Nancy's Alpha trading path."""
+
+    def __init__(self, settings: Settings, repository: JournalRepository) -> None:
+        super().__init__(settings, repository)
+        self.last_alpha_status: dict[str, object] = {}
+
+    async def run_blind_historical(
+        self,
+        request: ValidationRunRequest,
+    ) -> ValidationRunResult:
+        data_provider = (
+            "full_market_historical_unavailable"
+            if request.data_mode == MarketDataMode.FULL_MARKET
+            else "alpha_historical_replay"
+        )
+        config = self.config_freezer.freeze(
+            starting_balance=request.starting_balance,
+            deterministic_seed=request.deterministic_seed,
+            data_provider=data_provider,
+        )
+        await self.repository.save_validation_config(config)
+        sessions = self.trading_sessions(request.start_date, request.end_date)
+        if request.max_sessions:
+            sessions = sessions[: request.max_sessions]
+        run_number = await self.repository.next_validation_run_number()
+        anti_cherry = self._anti_cherry_picking_passed(request, sessions)
+        balance = request.starting_balance
+        all_journal: list[TradeJournalEntry] = []
+        all_curve: list[EquityCurvePoint] = []
+        daily: list[ValidationDailyResult] = []
+        quality_reports: list[DataQualityReport] = []
+        regime_by_date: dict[str, str] = {}
+        simulated_start = simulated_end = None
+
+        # A new brain is created once per chronological run. It is never preloaded with
+        # future replay results; completed trades are learned only after they close.
+        alpha = AlphaIntelligenceBrain(self.settings)
+
+        for session_date in sessions:
+            trader = SequentialAlphaReplayTrader(
+                settings=self.settings,
+                risk=RiskManager(self.settings),
+                execution=ExecutionIntelligenceEngine(),
+                repository=self.repository,
+                auto_loop=False,
+                alpha=alpha,
+            )
+            status = await trader.start(
+                ReplayPracticeConfig(
+                    replay_date=session_date,
+                    starting_balance=balance,
+                    speed=ReplaySpeed.TWENTY_X,
+                )
+            )
+            if simulated_start is None:
+                simulated_start = status.simulated_clock
+            ticks = 0
+            max_ticks = int(450 / request.tick_minutes) + 10
+            while (
+                trader.status.state == ReplaySessionState.RUNNING
+                and ticks < max_ticks
+            ):
+                await trader.tick(advance_minutes=request.tick_minutes)
+                ticks += 1
+            if trader.status.state == ReplaySessionState.RUNNING:
+                trader.status.risk_events.append(
+                    "Validation tick guard reached; run halted fail-closed"
+                )
+                await trader.emergency_halt()
+
+            final_status = await trader.get_status()
+            simulated_end = final_status.simulated_clock or simulated_end
+            journal = await trader.journal(limit=10_000)
+            curve = await trader.equity_curve()
+            provider = trader.market_data
+            regime = (
+                await self.regime_classifier.classify_provider(provider)
+                if provider
+                else "unknown"
+            )
+            regime_by_date[session_date.isoformat()] = regime
+            day_quality = (
+                self.data_quality.audit_day(provider, journal)
+                if provider
+                else DataQualityReport(missing_bars=1, invalid=True)
+            )
+            quality_reports.append(day_quality)
+            all_journal.extend(journal)
+            all_curve.extend(curve)
+            daily.append(
+                ValidationDailyResult(
+                    replay_date=session_date,
+                    starting_balance=balance,
+                    ending_balance=final_status.current_equity,
+                    pnl=round(final_status.current_equity - balance, 2),
+                    trades=final_status.completed_trades,
+                    rejected_opportunities=final_status.rejected_opportunities,
+                    market_regime=regime,
+                    data_quality=day_quality,
+                )
+            )
+            balance = final_status.current_equity
+
+        combined_quality = self.data_quality.combine(quality_reports)
+        combined_quality.notes.append(
+            "Alpha historical replay uses sequential past-only setup learning; "
+            "real-time news/SEC event latency is not reproduced by bar-only replay."
+        )
+        if request.data_mode == MarketDataMode.FULL_MARKET:
+            combined_quality.notes.append(
+                "Full Market historical entitlement unavailable in this environment; "
+                "comparison uses Basic replay fallback."
+            )
+            combined_quality.substitutions_modeling.append(
+                "full_market_historical_fallback_to_basic"
+            )
+
+        metrics = self.analyzer.metrics(
+            all_journal,
+            all_curve,
+            request.starting_balance,
+            balance,
+            regime_by_date,
+        )
+        if metrics.reconciliation:
+            combined_quality.metrics_reconciled = metrics.reconciliation.reconciled
+            combined_quality.reconciliation_error = (
+                metrics.reconciliation.reconciliation_error
+            )
+            combined_quality.invalid = (
+                combined_quality.invalid or not metrics.reconciliation.reconciled
+            )
+        outliers = self.analyzer.outliers(
+            all_journal,
+            self.thresholds.max_top_trade_dependency_pct,
+        )
+        result_status, failures = self._status_for(
+            request,
+            sessions,
+            metrics,
+            outliers,
+            combined_quality,
+            anti_cherry,
+        )
+        self.last_alpha_status = alpha.status()
+        result = ValidationRunResult(
+            run_id=__import__("uuid").uuid4().hex,
+            run_number=run_number,
+            mode=request.mode,
+            partition=request.partition,
+            label=request.label,
+            status=result_status,
+            validation_config_id=config.validation_config_id,
+            official=request.official,
+            anti_cherry_picking_passed=anti_cherry,
+            start_date=request.start_date,
+            end_date=request.end_date,
+            simulated_start=simulated_start,
+            simulated_end=simulated_end,
+            market_regime=self._dominant_regime(regime_by_date),
+            current_balance=balance,
+            metrics=metrics,
+            data_quality=combined_quality,
+            outlier_dependency=outliers,
+            strategy_contribution=metrics.performance_by_strategy,
+            regime_breakdown=metrics.performance_by_market_regime,
+            daily_results=daily,
+            failure_reasons=failures,
+            thresholds=self.thresholds,
+        )
+        return await self.repository.save_validation_run(result)
