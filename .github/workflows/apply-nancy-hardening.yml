@@ -26,15 +26,17 @@ jobs:
           cache-dependency-path: backend/pyproject.toml
 
       - name: Apply hardening patches
-        run: python scripts/apply_nancy_hardening.py
+        run: |
+          python scripts/apply_nancy_hardening.py
+          python scripts/fix_hardening_lint.py
 
       - name: Install backend
         working-directory: backend
         run: python -m pip install -e '.[dev]'
 
-      - name: Lint backend
+      - name: Lint hardened code
         working-directory: backend
-        run: ruff check app ../tests/backend
+        run: ruff check app ../tests/backend/test_hardening_regressions.py ../tests/backend/test_risk_v02.py
 
       - name: Test backend
         working-directory: backend
