@@ -1055,7 +1055,7 @@ class ReplayPracticeTrader:
     async def _save_status(self) -> None:
         if self.broker:
             account = await self.broker.get_account()
-            self.status.current_equity = account.equity
+            self.status.current_equity = self.broker.exact_equity()
             self.status.realized_pnl = account.realized_pnl
             self.status.unrealized_pnl = account.unrealized_pnl
             self.status.daily_pnl = account.day_pnl

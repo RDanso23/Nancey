@@ -126,14 +126,17 @@ class PaperBroker(BrokerAdapter):
                 "month": self.account.equity,
             }
 
-    async def get_account(self) -> AccountSnapshot:
+    def exact_equity(self) -> float:
         exposure = sum(
             position.qty * position.market_price for position in self.positions.values()
         )
+        return self.account.cash + exposure
+
+    async def get_account(self) -> AccountSnapshot:
         unrealized = sum(
             position.unrealized_pnl for position in self.positions.values()
         )
-        equity = self.account.cash + exposure
+        equity = self.exact_equity()
         self.peak_equity = max(self.peak_equity, equity)
         drawdown = max(0.0, self.peak_equity - equity)
         now = self.now_provider()
