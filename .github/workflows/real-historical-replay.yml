@@ -14,7 +14,7 @@ jobs:
       ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
       ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
       NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
-      NANCY_REPLAY_ALPACA_FEED: iex
+      NANCY_REPLAY_ALPACA_FEED: sip
       NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
     steps:
       - name: Checkout
@@ -101,7 +101,7 @@ jobs:
                       starting_balance=2000,
                       official=False,
                       tick_minutes=15,
-                      label="Jan-Aug real Alpaca historical research replay",
+                      label="Jan-Aug real Alpaca SIP historical research replay",
                   )
               )
               metrics = result.metrics
