@@ -39,7 +39,7 @@ class AlpacaBasicProvider(MarketDataProvider):
         return "market_data:explicit_demo" if self._demo_enabled else f"market_data:alpaca_{self._feed}"
 
     def _headers(self, *, required: bool = False) -> dict[str, str] | None:
-        if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
+        if not self.settings.is_paper_configured:
             if required:
                 raise RuntimeError(
                     "Real paper market data requires ALPACA_PAPER_API_KEY and "
@@ -47,8 +47,8 @@ class AlpacaBasicProvider(MarketDataProvider):
                 )
             return None
         return {
-            "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value(),
-            "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value(),
+            "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value().strip(),
+            "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value().strip(),
         }
 
     async def capability(self) -> DataCapability:
