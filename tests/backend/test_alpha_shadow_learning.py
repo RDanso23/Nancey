@@ -108,7 +108,7 @@ def test_negative_matured_shadow_evidence_blocks_without_changing_hard_risk() ->
     scanner = shadow_scanner()
     candidate = opportunity()
     initial_stop = candidate.stop
-    fingerprint = scanner.alpha.apply_assessment(candidate).fingerprint
+    fingerprint = scanner.alpha.assess(candidate).fingerprint
     scanner.alpha.shadow_setup_stats[fingerprint] = SetupStats(
         sample_size=20,
         wins=3,
