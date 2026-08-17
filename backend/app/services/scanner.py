@@ -31,6 +31,17 @@ def _apply_real_minute_volume_context(quote, bars):
     quote.volume = max(1, int(bars[-1].volume))
     quote.avg_volume = max(1, int(average))
 
+
+def _intraday_frames(bars):
+    frames = {
+        "1m": bars[-30:],
+        "5m": resample_bars(bars, 5)[-18:],
+        "15m": resample_bars(bars, 15)[-12:],
+        "1h": resample_bars(bars, 60)[-6:],
+    }
+    return {name: frame for name, frame in frames.items() if len(frame) >= 3}
+
+
 DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER = {
     "earnings-momentum",
     "catalyst-momentum",
@@ -77,12 +88,18 @@ class MarketScanner:
         risk_meter: int,
         limit: int = 30,
     ) -> ScannerSnapshot:
-        raw_opportunities, symbols_scanned = await self.scan_raw(account, positions, risk_meter, limit)
+        raw_opportunities, symbols_scanned = await self.scan_raw(
+            account, positions, risk_meter, limit
+        )
         composites, metrics = self.composite_engine.aggregate(raw_opportunities)
         metrics.symbols_scanned = symbols_scanned
         metrics.qualified_symbols = len(composites)
         metrics.raw_strategy_signals = len(raw_opportunities)
-        market_session = self.market_clock.status() if self.market_clock else ScannerSnapshot().market_session
+        market_session = (
+            self.market_clock.status()
+            if self.market_clock
+            else ScannerSnapshot().market_session
+        )
         snapshot = ScannerSnapshot(
             opportunities=composites,
             metrics=metrics,
@@ -100,6 +117,12 @@ class MarketScanner:
     ) -> tuple[list[Opportunity], int]:
         del account, positions
         symbols = (await self.market_data.list_tradable_symbols())[:limit]
+        benchmark_bars = await self.market_data.get_bars(
+            "SPY", timeframe="1Min", limit=180
+        )
+        benchmark_frames = (
+            _intraday_frames(benchmark_bars) if len(benchmark_bars) >= 3 else {}
+        )
         opportunities: list[Opportunity] = []
         symbols_scanned = 0
         for symbol in symbols:
@@ -107,27 +130,40 @@ class MarketScanner:
             quote = await self.market_data.get_quote(symbol)
             if quote.last <= 3 or quote.spread_pct > 0.03 or quote.volume < 100_000:
                 continue
-            bars = await self.market_data.get_bars(symbol, timeframe="1Min", limit=180)
+            bars = await self.market_data.get_bars(
+                symbol, timeframe="1Min", limit=180
+            )
             if len(bars) < 3:
                 continue
             _apply_real_minute_volume_context(quote, bars)
-            bars_by_timeframe = {
-                "1m": bars[-30:],
-                "5m": resample_bars(bars, 5)[-18:],
-                "15m": resample_bars(bars, 15)[-12:],
-                "1h": resample_bars(bars, 60)[-6:],
-            }
-            bars_by_timeframe = {name: frame for name, frame in bars_by_timeframe.items() if len(frame) >= 3}
-            trend = self.trend_engine.score(symbol, bars_by_timeframe)
+            bars_by_timeframe = _intraday_frames(bars)
+            trend = self.trend_engine.score(
+                symbol,
+                bars_by_timeframe,
+                None if symbol == "SPY" else benchmark_frames,
+            )
             chart = self.chart_engine.analyze(symbol, bars[-60:])
-            context = StrategyContext(quote=quote, bars=bars, trend=trend, chart=chart)
+            context = StrategyContext(
+                quote=quote,
+                bars=bars,
+                trend=trend,
+                chart=chart,
+            )
             signals = [
                 signal
                 for signal in self.strategies.generate_signals(context)
                 if signal.strategy not in DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER
             ]
             provenance = InformationProvenance(
-                source=getattr(self.market_data, "data_source_label", getattr(self.market_data, "historical_data_source", "market_data:unknown")),
+                source=getattr(
+                    self.market_data,
+                    "data_source_label",
+                    getattr(
+                        self.market_data,
+                        "historical_data_source",
+                        "market_data:unknown",
+                    ),
+                ),
                 public_status=InformationStatus.PUBLIC,
                 verification_status="verified_public_market_data",
                 reliability=0.65,
@@ -144,10 +180,14 @@ class MarketScanner:
                         bar_data_timestamp=bars[-1].timestamp if bars else quote.timestamp,
                     )
                 )
-        return sorted(opportunities, key=lambda item: item.score, reverse=True), symbols_scanned
+        return sorted(
+            opportunities, key=lambda item: item.score, reverse=True
+        ), symbols_scanned
 
 
-def build_default_scanner(market_data: MarketDataProvider, settings: Settings | None = None) -> MarketScanner:
+def build_default_scanner(
+    market_data: MarketDataProvider, settings: Settings | None = None
+) -> MarketScanner:
     settings = settings or Settings()
     provenance_engine = InformationProvenanceEngine()
     return MarketScanner(
