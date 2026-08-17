@@ -1,0 +1,122 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from app.adapters.market_data.alpaca import AlpacaBasicProvider
+from app.config import Settings
+from app.domain.enums import PaperSessionState
+from app.services.realtime_event_brain import RealtimeEventBrain
+from app.services.scanner import build_default_scanner
+
+
+class FakePaperSession:
+    def __init__(self) -> None:
+        self.active_ticks = 0
+        self.max_active_ticks = 0
+        self.tick_calls = 0
+
+    async def tick(self) -> dict[str, object]:
+        self.active_ticks += 1
+        self.max_active_ticks = max(self.max_active_ticks, self.active_ticks)
+        self.tick_calls += 1
+        await asyncio.sleep(0.02)
+        self.active_ticks -= 1
+        return {"action": "tick"}
+
+    async def get_status(self):
+        return SimpleNamespace(
+            state=PaperSessionState.RUNNING,
+            market_session=SimpleNamespace(orders_allowed=True),
+        )
+
+
+@pytest.mark.asyncio
+async def test_price_spike_updates_cache_and_emits_immediate_trigger():
+    settings = Settings(
+        alpaca_paper_api_key="paper-key",
+        alpaca_paper_secret_key="paper-secret",
+        nancy_realtime_spike_move_pct=0.004,
+        nancy_realtime_spike_window_seconds=15,
+        nancy_realtime_event_debounce_seconds=0.1,
+    )
+    provider = AlpacaBasicProvider(settings)
+    session = FakePaperSession()
+    brain = RealtimeEventBrain(settings, provider, session)  # type: ignore[arg-type]
+    now = datetime.now(tz=UTC)
+
+    await brain._handle_message(  # noqa: SLF001
+        {"T": "q", "S": "NVDA", "bp": 99.95, "ap": 100.05, "t": now.isoformat()}
+    )
+    await brain._handle_message(  # noqa: SLF001
+        {
+            "T": "q",
+            "S": "NVDA",
+            "bp": 100.95,
+            "ap": 101.05,
+            "t": (now + timedelta(seconds=2)).isoformat(),
+        }
+    )
+
+    quote = await provider.get_quote("NVDA")
+    assert quote.last == pytest.approx(101.0)
+    assert brain.queue.qsize() == 1
+    trigger = brain.queue.get_nowait()
+    assert trigger["symbol"] == "NVDA"
+    assert trigger["reason"] == "price_spike"
+
+
+@pytest.mark.asyncio
+async def test_event_and_scheduled_ticks_share_one_serialized_gate():
+    settings = Settings(
+        alpaca_paper_api_key="paper-key",
+        alpaca_paper_secret_key="paper-secret",
+    )
+    provider = AlpacaBasicProvider(settings)
+    session = FakePaperSession()
+    brain = RealtimeEventBrain(settings, provider, session)  # type: ignore[arg-type]
+    brain._install_serialized_tick()  # noqa: SLF001
+
+    await asyncio.gather(session.tick(), session.tick(), session.tick())
+
+    assert session.tick_calls == 3
+    assert session.max_active_ticks == 1
+    await brain.stop()
+
+
+def test_profit_objective_filters_weak_turbo_setups_without_forcing_trades():
+    settings = Settings(
+        nancy_profit_objective_enabled=True,
+        nancy_turbo_min_entry_score=82,
+        nancy_profit_quality_min_confirmations=2,
+        nancy_profit_quality_min_execution_score=72,
+        nancy_profit_quality_max_risk_meter=45,
+    )
+    scanner = build_default_scanner(AlpacaBasicProvider(settings), settings)
+
+    weak = SimpleNamespace(
+        score=79,
+        independent_confirmation_count=3,
+        execution_score=90,
+        risk_meter=10,
+        conflicting_signals=[],
+    )
+    strong = SimpleNamespace(
+        score=90,
+        independent_confirmation_count=3,
+        execution_score=88,
+        risk_meter=20,
+        conflicting_signals=[],
+    )
+    conflicted = SimpleNamespace(
+        score=95,
+        independent_confirmation_count=4,
+        execution_score=92,
+        risk_meter=15,
+        conflicting_signals=[object()],
+    )
+
+    assert not scanner._profit_quality_pass(weak)  # noqa: SLF001
+    assert scanner._profit_quality_pass(strong)  # noqa: SLF001
+    assert not scanner._profit_quality_pass(conflicted)  # noqa: SLF001
