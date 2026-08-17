@@ -679,7 +679,7 @@ class ReplayPracticeTrader:
         assert self.market_data is not None and self.broker is not None
         decisions: list[PositionManagementDecision] = []
         for symbol, managed in list(self.positions.items()):
-            quote = await self.market_data.get_execution_quote(symbol)
+            quote = await self.market_data.get_quote(symbol)
             quote_age = (self.market_data.current_time() - quote.timestamp).total_seconds()
             if quote_age > self.settings.nancy_replay_stale_quote_seconds:
                 managed.last_action = "management_blocked_stale_quote"
