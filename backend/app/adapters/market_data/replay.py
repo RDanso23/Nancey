@@ -300,13 +300,13 @@ class HistoricalReplayProvider(MarketDataProvider):
                     payload = response.json()
                     raw_bars = payload.get("bars") or {}
                     if not isinstance(raw_bars, dict):
-                        raise RuntimeError("Alpaca historical response had an unexpected bars format.")
+                        raise TypeError("Alpaca historical response had an unexpected bars format.")
                     for symbol, items in raw_bars.items():
                         if symbol not in self._bars_by_symbol or not isinstance(items, list):
                             continue
                         for item in items:
                             try:
-                                timestamp = datetime.fromisoformat(str(item["t"]).replace("Z", "+00:00"))
+                                timestamp = datetime.fromisoformat(str(item["t"]))
                                 bar = Bar(
                                     symbol=symbol,
                                     timestamp=self._as_utc(timestamp),
