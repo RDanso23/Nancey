@@ -82,6 +82,31 @@ class ConcurrentMarketDataProvider(MarketDataProvider):
         ]
 
 
+class BulkQuoteMarketDataProvider(ConcurrentMarketDataProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.bulk_quote_calls = 0
+        self.single_quote_calls = 0
+
+    async def get_quotes_bulk(self, symbols: list[str]) -> dict[str, Quote]:
+        self.bulk_quote_calls += 1
+        return {
+            symbol: Quote(
+                symbol=symbol,
+                bid=99.9,
+                ask=100.1,
+                last=100.0,
+                volume=1_000_000,
+                avg_volume=500_000,
+            )
+            for symbol in symbols
+        }
+
+    async def get_quote(self, symbol: str) -> Quote:
+        self.single_quote_calls += 1
+        return await super().get_quote(symbol)
+
+
 @pytest.mark.asyncio
 async def test_parallel_scanner_analyzes_multiple_symbols_at_once():
     provider = ConcurrentMarketDataProvider()
@@ -100,6 +125,26 @@ async def test_parallel_scanner_analyzes_multiple_symbols_at_once():
 
     assert symbols_scanned == 4
     assert provider.max_active_quote_calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_parallel_scanner_uses_one_bulk_quote_snapshot_when_available():
+    provider = BulkQuoteMarketDataProvider()
+    scanner = build_default_scanner(
+        provider,
+        Settings(nancy_parallel_scan_workers=4),
+    )
+
+    _, symbols_scanned = await scanner.scan_raw(
+        AccountSnapshot(),
+        [],
+        risk_meter=10,
+        limit=4,
+    )
+
+    assert symbols_scanned == 4
+    assert provider.bulk_quote_calls == 1
+    assert provider.single_quote_calls == 0
 
 
 @pytest.mark.asyncio
