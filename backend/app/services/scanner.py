@@ -79,12 +79,21 @@ class MarketScanner:
         self.latest_snapshot = snapshot
         return snapshot
 
+    def _signal_consensus(self, opportunity: CompositeOpportunity) -> float:
+        confirming_score = sum(max(0.0, signal.score) for signal in opportunity.confirming_signals)
+        conflicting_score = sum(max(0.0, signal.score) for signal in opportunity.conflicting_signals)
+        total = confirming_score + conflicting_score
+        if total <= 0:
+            return 0.0
+        return confirming_score / total
+
     def _profit_quality_pass(self, opportunity: CompositeOpportunity) -> bool:
         """Favor positive expectancy over trade count when the monthly objective is enabled.
 
-        The monthly dollar objective is never used to force a trade or relax loss limits. Instead,
-        weak or conflicted setups are filtered before capital approval so Turbo concentrates on
-        higher-quality opportunities.
+        Conflict is already penalized by the composite engine. Normal Turbo may therefore accept
+        limited disagreement only when confirming evidence retains a clear score-weighted
+        supermajority. High-Conviction and exceptional post-cap trades retain their zero-conflict
+        requirements in the Risk Manager.
         """
         if not self.settings.nancy_profit_objective_enabled:
             return True
@@ -99,7 +108,7 @@ class MarketScanner:
             return False
         if opportunity.risk_meter > self.settings.nancy_profit_quality_max_risk_meter:
             return False
-        return not opportunity.conflicting_signals
+        return self._signal_consensus(opportunity) >= self.settings.nancy_profit_quality_min_signal_consensus
 
     async def scan_raw(
         self,
