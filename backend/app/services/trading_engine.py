@@ -153,7 +153,7 @@ class NancyRuntime:
             )
             market_feed_ok = market_capability.status_label in {"Active", "Demo"}
             market_feed_detail = market_capability.message
-        except Exception as exc:
+        except (RuntimeError, TypeError, ValueError) as exc:
             market_feed_ok = False
             market_feed_detail = f"Market feed health check failed closed: {exc.__class__.__name__}"
         checks = [

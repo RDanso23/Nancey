@@ -1,12 +1,14 @@
 from datetime import UTC, datetime
 
 import pytest
-from pydantic import SecretStr
-
 from app.adapters.broker.paper import PaperBroker
-from app.adapters.market_data.alpaca import AlpacaBasicProvider, AlpacaFullMarketProvider
+from app.adapters.market_data.alpaca import (
+    AlpacaBasicProvider,
+    AlpacaFullMarketProvider,
+)
 from app.config import Settings
 from app.services.ai import OpenAIProvider
+from pydantic import SecretStr
 
 
 def test_mutation_auth_is_fail_closed_outside_development():

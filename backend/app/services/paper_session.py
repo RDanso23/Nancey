@@ -26,14 +26,12 @@ from app.domain.schemas import (
     Order,
     PaperSessionStatus,
     PerformanceMetrics,
-    Position,
     PositionManagementDecision,
     TradeJournalEntry,
     utc_now,
 )
 from app.persistence.journal import AnalyticsEngine, JournalRepository
 from app.services.scanner import MarketScanner
-
 
 UNSUPPORTED_PAPER_DIRECTIONS = {
     SignalDirection.SHORT,
