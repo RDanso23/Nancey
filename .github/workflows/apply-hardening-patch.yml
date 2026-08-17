@@ -2,14 +2,13 @@ name: Apply Hardening Patch
 
 on:
   pull_request:
-    types: [synchronize, reopened]
+    types: [reopened]
 
 permissions:
   contents: write
 
 jobs:
   patch:
-    # One-shot same-repository maintenance job for PR #3 only.
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'agent/nancy-hardening-all-fixes'
     runs-on: ubuntu-latest
     steps:
@@ -19,22 +18,22 @@ jobs:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
 
-      - name: Apply targeted source patch
-        run: python scripts/apply_hardening_patch.py
+      - name: Apply follow-up corrections
+        run: python scripts/apply_hardening_patch2.py
 
       - name: Validate patch shape
         run: |
           git diff --check
           python -m compileall -q backend/app
 
-      - name: Commit patched source
+      - name: Commit corrected source
         run: |
           if git diff --quiet; then
-            echo 'No patch changes produced.'
+            echo 'No correction changes produced.'
             exit 1
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add backend/app/services/paper_session.py backend/app/services/replay_session.py backend/app/domain/validation.py
-          git commit -m 'Apply session hardening fixes'
+          git add backend/app/domain/risk.py backend/app/services/paper_session.py backend/app/services/replay_session.py backend/app/domain/validation.py tests/backend/test_risk_v02.py
+          git commit -m 'Correct hardening regressions'
           git push origin HEAD:${{ github.event.pull_request.head.ref }}
