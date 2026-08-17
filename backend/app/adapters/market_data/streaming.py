@@ -3,7 +3,7 @@ import json
 from collections import defaultdict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import websockets
 
@@ -18,6 +18,13 @@ class LiveQuoteState:
     ask: float = 0.0
     last: float = 0.0
     timestamp: datetime | None = None
+
+
+@dataclass(slots=True)
+class TradeTick:
+    timestamp: datetime
+    price: float
+    size: int
 
 
 @dataclass(slots=True)
@@ -39,14 +46,18 @@ class SpikeBatch:
 class AlpacaLiveEventHub:
     """One real-time perception stream shared by all symbol workers.
 
-    The hub does not place orders. It only maintains point-in-time market state and groups
-    simultaneous spike events. Portfolio/risk arbitration remains centralized elsewhere.
+    The hub does not place orders. It maintains point-in-time market state, detects both
+    sub-minute trade bursts and completed/updated minute-bar spikes, and groups near-simultaneous
+    events. Portfolio/risk arbitration remains centralized elsewhere.
     """
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.latest: dict[str, LiveQuoteState] = {}
         self.minute_bars: dict[str, deque[Bar]] = defaultdict(lambda: deque(maxlen=240))
+        self.recent_trades: dict[str, deque[TradeTick]] = defaultdict(
+            lambda: deque(maxlen=4_000)
+        )
         self._pending_spikes: dict[int, dict[str, SpikeEvent]] = defaultdict(dict)
         self._symbols: set[str] = set()
         self._task: asyncio.Task[None] | None = None
@@ -100,7 +111,10 @@ class AlpacaLiveEventHub:
 
     def drain_spike_batches(self) -> list[SpikeBatch]:
         batches = [
-            SpikeBatch(bucket=bucket, events=sorted(events.values(), key=lambda event: event.symbol))
+            SpikeBatch(
+                bucket=bucket,
+                events=sorted(events.values(), key=lambda event: event.symbol),
+            )
             for bucket, events in sorted(self._pending_spikes.items())
         ]
         self._pending_spikes.clear()
@@ -206,12 +220,20 @@ class AlpacaLiveEventHub:
 
     def _ingest_trade(self, item: dict) -> None:
         symbol = str(item.get("S") or "")
-        if not symbol:
-            return
         timestamp = self._timestamp(item.get("t"))
+        price = float(item.get("p") or 0)
+        size = int(item.get("s") or 0)
+        if not symbol or timestamp is None or price <= 0:
+            return
         state = self.latest.setdefault(symbol, LiveQuoteState(symbol=symbol))
-        state.last = float(item.get("p") or state.last or 0)
-        state.timestamp = timestamp or state.timestamp
+        state.last = price
+        state.timestamp = timestamp
+        trades = self.recent_trades[symbol]
+        trades.append(TradeTick(timestamp=timestamp, price=price, size=max(0, size)))
+        cutoff = timestamp - timedelta(seconds=self.settings.nancy_spike_trade_window_seconds)
+        while trades and trades[0].timestamp < cutoff:
+            trades.popleft()
+        self._detect_trade_spike(symbol, timestamp)
 
     def _ingest_bar(self, item: dict) -> None:
         symbol = str(item.get("S") or "")
@@ -237,10 +259,60 @@ class AlpacaLiveEventHub:
             bars.append(bar)
         state = self.latest.setdefault(symbol, LiveQuoteState(symbol=symbol))
         state.last = bar.close
-        state.timestamp = max(filter(None, [state.timestamp, bar.timestamp]), default=bar.timestamp)
-        self._detect_spike(symbol, bar)
+        if state.timestamp is None or bar.timestamp > state.timestamp:
+            state.timestamp = bar.timestamp
+        self._detect_bar_spike(symbol, bar)
 
-    def _detect_spike(self, symbol: str, bar: Bar) -> None:
+    def _detect_trade_spike(self, symbol: str, timestamp: datetime) -> None:
+        trades = self.recent_trades[symbol]
+        if len(trades) < 2:
+            return
+        first = trades[0]
+        last = trades[-1]
+        if first.price <= 0:
+            return
+        price_move = last.price / first.price - 1.0
+        window_volume = sum(tick.size for tick in trades)
+        recent_bars = list(self.minute_bars.get(symbol, ()))[:-1][-20:]
+        average_minute_volume = (
+            sum(bar.volume for bar in recent_bars) / len(recent_bars)
+            if recent_bars
+            else 0.0
+        )
+        expected_window_volume = (
+            average_minute_volume
+            * self.settings.nancy_spike_trade_window_seconds
+            / 60.0
+            if average_minute_volume > 0
+            else 0.0
+        )
+        relative_volume = (
+            window_volume / expected_window_volume
+            if expected_window_volume > 0
+            else 0.0
+        )
+        price_trigger = abs(price_move) >= self.settings.nancy_spike_price_move_pct
+        volume_trigger = relative_volume >= self.settings.nancy_spike_relative_volume
+        if not (price_trigger or volume_trigger):
+            return
+        self._record_spike(
+            SpikeEvent(
+                symbol=symbol,
+                timestamp=timestamp,
+                price=last.price,
+                price_move_pct=price_move,
+                relative_volume=relative_volume,
+                trigger=(
+                    "trade_price+volume"
+                    if price_trigger and volume_trigger
+                    else "trade_price"
+                    if price_trigger
+                    else "trade_volume"
+                ),
+            )
+        )
+
+    def _detect_bar_spike(self, symbol: str, bar: Bar) -> None:
         bars = self.minute_bars[symbol]
         if len(bars) < 4:
             return
@@ -255,24 +327,30 @@ class AlpacaLiveEventHub:
         volume_trigger = relative_volume >= self.settings.nancy_spike_relative_volume
         if not (price_trigger or volume_trigger):
             return
-        event = SpikeEvent(
-            symbol=symbol,
-            timestamp=bar.timestamp,
-            price=bar.close,
-            price_move_pct=price_move,
-            relative_volume=relative_volume,
-            trigger=(
-                "price+volume"
-                if price_trigger and volume_trigger
-                else "price"
-                if price_trigger
-                else "volume"
-            ),
+        self._record_spike(
+            SpikeEvent(
+                symbol=symbol,
+                timestamp=bar.timestamp,
+                price=bar.close,
+                price_move_pct=price_move,
+                relative_volume=relative_volume,
+                trigger=(
+                    "bar_price+volume"
+                    if price_trigger and volume_trigger
+                    else "bar_price"
+                    if price_trigger
+                    else "bar_volume"
+                ),
+            )
         )
+
+    def _record_spike(self, event: SpikeEvent) -> None:
         bucket_ms = max(1, self.settings.nancy_simultaneous_event_window_ms)
-        epoch_ms = int(bar.timestamp.timestamp() * 1000)
+        epoch_ms = int(event.timestamp.timestamp() * 1000)
         bucket = epoch_ms // bucket_ms
-        self._pending_spikes[bucket][symbol] = event
+        existing = self._pending_spikes[bucket].get(event.symbol)
+        if existing is None or abs(event.price_move_pct) >= abs(existing.price_move_pct):
+            self._pending_spikes[bucket][event.symbol] = event
         self._spike_signal.set()
 
     @staticmethod
