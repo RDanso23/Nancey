@@ -22,11 +22,13 @@ The default configuration is:
 - `NANCY_PARALLEL_SCAN_WORKERS=8`
 - `NANCY_SYMBOL_ANALYSIS_TIMEOUT_SECONDS=6`
 
+For Alpaca, Nancy first uses the multi-symbol latest-quotes endpoint to get one common quote snapshot for the scan. The independent workers then fetch/analyze each symbol's bars concurrently. With the default 10-symbol Basic universe this reduces the normal scan from roughly 20 REST requests to 11 while preserving independent symbol work.
+
 The current market-data adapter is still REST/poll based. Parallel Brain therefore means symbols in the same scan are analyzed concurrently; it does **not** claim tick-by-tick WebSocket ingestion. Alpaca's real-time stock WebSocket/multi-symbol stream is the preferred future ingestion layer for sub-second event-driven spike detection.
 
 ## Exact-time/co-occurring opportunities
 
-When NVDA, AMD, TSLA, or other symbols are present in the same scan, their quote/bar retrieval and intelligence work can run independently instead of waiting for the previous symbol to finish. The scanner schedules the full symbol set immediately and bounded workers continue consuming it while other symbols are still being analyzed.
+When NVDA, AMD, TSLA, or other symbols are present in the same scan, their bar retrieval and intelligence work can run independently instead of waiting for the previous symbol to finish. The scanner schedules the full symbol set immediately and bounded workers continue consuming it while other symbols are still being analyzed. The shared bulk quote snapshot also keeps the price observations for a scan closer together in time.
 
 This prevents the former serial pattern:
 
@@ -85,6 +87,7 @@ The absolute six-trade ceiling remains part of the risk snapshot and cannot be b
 `tests/backend/test_parallel_brain.py` covers:
 
 - Two or more symbols actually being analyzed concurrently.
+- One bulk quote snapshot being used instead of per-symbol quote calls when the provider supports it.
 - Concurrent paper orders never overspending shared cash.
 - Trade 5 failing when modeled target profit is below $500.
 - Trade 5 passing only when the full exceptional gate and modeled $500 threshold pass.
