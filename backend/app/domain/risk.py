@@ -72,10 +72,7 @@ class RiskManager:
 
         # The absolute cap is never bypassable. The normal four-trade budget is an admission
         # rule, not market risk, so scanners do not inherit a fake risk penalty after trade four.
-        if trades_today >= self.settings.nancy_max_trades_per_day:
-            score += 35
-            blockers.append("Maximum trades/day reached")
-        elif (
+        if trades_today >= self.settings.nancy_max_trades_per_day or (
             enforce_normal_trade_budget
             and trades_today >= self.settings.nancy_normal_trades_per_day
         ):
@@ -224,10 +221,10 @@ class RiskManager:
 
         exceptional_override = False
         if trades_today >= self.settings.nancy_normal_trades_per_day:
-            if trades_today >= self.settings.nancy_max_trades_per_day:
-                if "Maximum trades/day reached" not in reasons:
-                    reasons.append("Maximum trades/day reached")
-            elif not exceptional_precheck:
+            if (
+                trades_today >= self.settings.nancy_max_trades_per_day
+                or not exceptional_precheck
+            ):
                 if "Maximum trades/day reached" not in reasons:
                     reasons.append("Maximum trades/day reached")
             else:
