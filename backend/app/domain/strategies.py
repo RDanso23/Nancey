@@ -27,24 +27,50 @@ class RuleBasedStrategy(BaseStrategy):
         min_chart: int,
         min_relative_volume: float,
         direction: SignalDirection = SignalDirection.LONG,
+        required_patterns: set[str] | None = None,
+        forbidden_patterns: set[str] | None = None,
+        max_trend: int | None = None,
+        max_chart: int | None = None,
     ):
         self.name = name
         self.min_trend = min_trend
         self.min_chart = min_chart
         self.min_relative_volume = min_relative_volume
         self.direction = direction
+        self.required_patterns = required_patterns or set()
+        self.forbidden_patterns = forbidden_patterns or set()
+        self.max_trend = max_trend
+        self.max_chart = max_chart
 
     def generate(self, context: StrategyContext) -> StrategySignal | None:
         quote = context.quote
+        patterns = set(context.chart.patterns)
         trend_pass = context.trend.score >= self.min_trend
         chart_pass = context.chart.score >= self.min_chart
         volume_pass = quote.relative_volume >= self.min_relative_volume
-        if not (trend_pass and chart_pass and volume_pass):
+        max_trend_pass = self.max_trend is None or context.trend.score <= self.max_trend
+        max_chart_pass = self.max_chart is None or context.chart.score <= self.max_chart
+        patterns_pass = self.required_patterns.issubset(patterns)
+        forbidden_clear = not (self.forbidden_patterns & patterns)
+        if not (
+            trend_pass
+            and chart_pass
+            and volume_pass
+            and max_trend_pass
+            and max_chart_pass
+            and patterns_pass
+            and forbidden_clear
+        ):
             return None
 
-        stop = round(quote.last * 0.96, 2)
-        target = round(quote.last * 1.08, 2)
-        confidence = min(100, int((context.trend.score + context.chart.score) / 2 + quote.relative_volume * 3))
+        bearish = self.direction in {SignalDirection.SHORT, SignalDirection.LONG_PUT}
+        stop = round(quote.last * (1.04 if bearish else 0.96), 2)
+        target = round(quote.last * (0.92 if bearish else 1.08), 2)
+        directional_trend = 100 - context.trend.score if bearish else context.trend.score
+        confidence = min(
+            100,
+            int((directional_trend + context.chart.score) / 2 + quote.relative_volume * 3),
+        )
         return StrategySignal(
             strategy=self.name,
             symbol=quote.symbol,
@@ -64,21 +90,81 @@ class StrategyRegistry:
         self.metrics: dict[str, StrategyMetric] = {}
         self.strategies: list[BaseStrategy] = [
             RuleBasedStrategy("momentum", 68, 62, 1.2),
-            RuleBasedStrategy("breakout", 70, 70, 1.4),
-            RuleBasedStrategy("opening-range-breakout", 65, 68, 1.5),
-            RuleBasedStrategy("gap-continuation", 66, 64, 1.3),
-            RuleBasedStrategy("gap-fade", 58, 60, 1.8),
+            RuleBasedStrategy(
+                "breakout",
+                70,
+                70,
+                1.4,
+                required_patterns={"breakout_pressure"},
+            ),
+            RuleBasedStrategy(
+                "opening-range-breakout",
+                65,
+                68,
+                1.5,
+                required_patterns={"breakout_pressure"},
+            ),
+            # Gap strategies stay disabled until replay/live scanners have true prior-session
+            # gap context. Using generic trend thresholds here created false conflicts.
             RuleBasedStrategy("trend-following", 72, 58, 1.0),
-            RuleBasedStrategy("vwap-continuation", 64, 65, 1.15),
-            RuleBasedStrategy("vwap-reversal", 55, 62, 1.6),
-            RuleBasedStrategy("mean-reversion", 50, 58, 1.4),
+            RuleBasedStrategy(
+                "vwap-continuation",
+                64,
+                65,
+                1.15,
+                required_patterns={"vwap_reclaim_or_hold"},
+                forbidden_patterns={"support_test"},
+            ),
+            RuleBasedStrategy(
+                "vwap-reversal",
+                35,
+                45,
+                1.6,
+                required_patterns={"below_vwap", "support_test"},
+                forbidden_patterns={"breakout_pressure", "vwap_reclaim_or_hold"},
+                max_trend=60,
+                max_chart=64,
+            ),
+            RuleBasedStrategy(
+                "mean-reversion",
+                30,
+                45,
+                1.4,
+                required_patterns={"support_test"},
+                forbidden_patterns={"breakout_pressure"},
+                max_trend=58,
+                max_chart=64,
+            ),
             RuleBasedStrategy("earnings-momentum", 69, 64, 1.5),
             RuleBasedStrategy("catalyst-momentum", 68, 62, 1.3),
             RuleBasedStrategy("news-momentum", 68, 60, 1.4),
-            RuleBasedStrategy("volatility-breakout", 66, 68, 1.7),
+            RuleBasedStrategy(
+                "volatility-breakout",
+                66,
+                68,
+                1.7,
+                required_patterns={"breakout_pressure"},
+            ),
             RuleBasedStrategy("relative-strength", 70, 58, 1.1),
-            RuleBasedStrategy("bullish-options-momentum", 74, 70, 1.5, SignalDirection.LONG_CALL),
-            RuleBasedStrategy("bearish-options-momentum", 26, 35, 1.5, SignalDirection.LONG_PUT),
+            RuleBasedStrategy(
+                "bullish-options-momentum",
+                74,
+                70,
+                1.5,
+                SignalDirection.LONG_CALL,
+                required_patterns={"vwap_reclaim_or_hold"},
+            ),
+            RuleBasedStrategy(
+                "bearish-options-momentum",
+                0,
+                35,
+                1.5,
+                SignalDirection.LONG_PUT,
+                required_patterns={"below_vwap"},
+                forbidden_patterns={"breakout_pressure", "vwap_reclaim_or_hold"},
+                max_trend=40,
+                max_chart=60,
+            ),
         ]
         for strategy in self.strategies:
             self.metrics[strategy.name] = StrategyMetric(name=strategy.name)
