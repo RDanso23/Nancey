@@ -36,7 +36,7 @@ class OpenAIProvider(HeuristicAIProvider):
         return await self.summarize_premarket(plan.top_candidates)
 
     async def summarize_premarket(self, opportunities: list[Opportunity]) -> str:
-        if not self.settings.openai_api_key:
+        if not self.settings.is_openai_configured:
             return await super().summarize_premarket(opportunities)
         if not opportunities:
             return "No validated opportunities yet. Stay patient."
@@ -59,8 +59,9 @@ class OpenAIProvider(HeuristicAIProvider):
             "Do not promise profits, do not invent facts, and do not override Nancy's deterministic "
             f"risk gates. Candidates: {candidates}"
         )
+        assert self.settings.openai_api_key is not None
         headers = {
-            "Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value()}",
+            "Authorization": f"Bearer {self.settings.openai_api_key.get_secret_value().strip()}",
             "Content-Type": "application/json",
         }
         payload = {
