@@ -25,7 +25,10 @@ class OpportunityScorer:
         Future news/earnings/filing adapters can attach `catalyst_verified=True` and a
         numeric `catalyst_score` in signal.metadata after timestamp/public-status checks.
         """
-        if provenance.public_status != InformationStatus.PUBLIC or provenance.possible_mnpi:
+        if (
+            provenance.public_status != InformationStatus.PUBLIC
+            or provenance.possible_mnpi
+        ):
             return 0
         if not signal.metadata.get("catalyst_verified", False):
             return 0
@@ -55,12 +58,21 @@ class OpportunityScorer:
         execution_score = max(0, min(100, liquidity_score))
 
         directional_bonus = 0
-        if signal.direction in {SignalDirection.LONG, SignalDirection.LONG_CALL} and trend.score >= 65:
+        if (
+            signal.direction in {SignalDirection.LONG, SignalDirection.LONG_CALL}
+            and trend.score >= 65
+        ):
             directional_bonus = 5
-        if signal.direction in {SignalDirection.SHORT, SignalDirection.LONG_PUT} and trend.score <= 35:
+        if (
+            signal.direction in {SignalDirection.SHORT, SignalDirection.LONG_PUT}
+            and trend.score <= 35
+        ):
             directional_bonus = 5
 
-        raw = (
+        # This blended score is only a quality check for the raw detector candidate.
+        # The composite engine performs the final blend. Returning the blended value
+        # here as Opportunity.score caused trend/chart/execution to be counted twice.
+        raw_quality = (
             signal.confidence * 0.22
             + trend.score * 0.22
             + chart.score * 0.18
@@ -70,9 +82,10 @@ class OpportunityScorer:
             + directional_bonus
             - risk_meter * 0.14
         )
-        score = max(0, min(100, int(raw)))
+        quality_score = max(0, min(100, int(raw_quality)))
         high_conviction = (
-            score >= 97
+            quality_score >= 97
+            and signal.confidence >= 90
             and trend.score >= 95
             and chart.confirmation == "STRONG"
             and catalyst_score >= 60
@@ -80,10 +93,13 @@ class OpportunityScorer:
             and risk_meter <= 24
             and reviewed.public_status == InformationStatus.PUBLIC
         )
+
         return Opportunity(
             symbol=signal.symbol,
             direction=signal.direction,
-            score=score,
+            # Raw detector confidence is the strategy evidence. Trend/chart/
+            # execution/catalyst are blended exactly once in CompositeOpportunityEngine.
+            score=signal.confidence,
             trend_score=trend.score,
             chart_score=chart.score,
             catalyst_score=catalyst_score,

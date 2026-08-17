@@ -248,6 +248,7 @@ class Opportunity(BaseModel):
     execution_score: int = Field(ge=0, le=100)
     risk_meter: int = Field(ge=0, le=100)
     high_conviction_candidate: bool = False
+    independent_confirmation_count: int = 0
     strategy: str
     thesis: str
     quote: Quote
@@ -567,6 +568,7 @@ class PaperSessionStatus(BaseModel):
     daily_pnl: float = 0.0
     risk_events: list[str] = Field(default_factory=list)
     last_action: str = "idle"
+    broker_state: dict[str, Any] = Field(default_factory=dict)
 
 
 class ReplayPracticeConfig(BaseModel):

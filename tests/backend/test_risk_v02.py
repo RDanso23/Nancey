@@ -18,6 +18,7 @@ def make_opportunity(
     catalyst: int = 80,
     execution: int = 95,
     high_conviction: bool = False,
+    confirmations: int = 4,
 ) -> Opportunity:
     return Opportunity(
         symbol=symbol,
@@ -29,6 +30,7 @@ def make_opportunity(
         execution_score=execution,
         risk_meter=10,
         high_conviction_candidate=high_conviction,
+        independent_confirmation_count=confirmations,
         strategy="momentum",
         thesis="test",
         quote=Quote(symbol=symbol, bid=100, ask=100.1, last=100, volume=1_000_000, avg_volume=500_000),

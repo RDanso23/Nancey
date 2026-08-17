@@ -73,6 +73,9 @@ DEFAULT_FAMILY_CAPS = {
     SignalFamily.VWAP.value: 10.0,
 }
 
+DIRECTIONAL_TREND_CLUSTER_CAP = 18.0
+
+
 DEFAULT_FRESHNESS_THRESHOLDS = {
     FeedType.QUOTES.value: 30.0,
     FeedType.TRADES.value: 15.0,
@@ -85,6 +88,12 @@ DEFAULT_FRESHNESS_THRESHOLDS = {
 
 def signal_family(strategy: str) -> SignalFamily:
     return STRATEGY_FAMILIES.get(strategy, SignalFamily.CHART_PATTERN)
+
+
+def confirmation_cluster(family: SignalFamily) -> str:
+    if family in {SignalFamily.MOMENTUM, SignalFamily.TREND, SignalFamily.RELATIVE_STRENGTH}:
+        return "directional_trend"
+    return family.value
 
 
 def _side(direction: SignalDirection) -> str:
@@ -194,24 +203,34 @@ class CompositeOpportunityEngine:
             else:
                 confirming.append(evidence)
 
-        family_raw: dict[str, float] = defaultdict(float)
+        cluster_raw: dict[str, float] = defaultdict(float)
+        cluster_caps: dict[str, float] = {}
         for signal in confirming:
-            family_raw[signal.family.value] += signal.score * 0.1
+            cluster = confirmation_cluster(signal.family)
+            cluster_raw[cluster] += signal.score * 0.1
+            if cluster == "directional_trend":
+                cluster_caps[cluster] = DIRECTIONAL_TREND_CLUSTER_CAP
+            else:
+                cluster_caps[cluster] = max(
+                    cluster_caps.get(cluster, 0.0),
+                    self.family_caps.get(signal.family.value, 10.0),
+                )
         family_contributions = {
-            family: round(min(raw, self.family_caps.get(family, raw)), 2)
-            for family, raw in family_raw.items()
+            cluster: round(min(raw, cluster_caps.get(cluster, raw)), 2)
+            for cluster, raw in cluster_raw.items()
         }
         for signal in confirming:
-            family_total = max(family_raw.get(signal.family.value, 0.0), 1.0)
-            family_cap = self.family_caps.get(signal.family.value, 10.0)
-            signal.family_cap = family_cap
+            cluster = confirmation_cluster(signal.family)
+            cluster_total = max(cluster_raw.get(cluster, 0.0), 1.0)
+            cluster_cap = cluster_caps.get(cluster, 10.0)
+            signal.family_cap = cluster_cap
             signal.capped_contribution = round(
-                min(family_raw[signal.family.value], family_cap) * ((signal.score * 0.1) / family_total),
+                min(cluster_raw[cluster], cluster_cap) * ((signal.score * 0.1) / cluster_total),
                 2,
             )
 
-        confirming_families = {signal.family for signal in confirming}
-        independent_count = len(confirming_families)
+        confirming_clusters = {confirmation_cluster(signal.family) for signal in confirming}
+        independent_count = len(confirming_clusters)
         duplicate_signal_count = max(0, len(confirming) - independent_count)
         conflict_penalty = min(42.0, len(conflict_messages) * 10.0 + len(conflicting) * 2.0)
         duplicate_penalty = min(18.0, duplicate_signal_count * 1.5)
@@ -260,8 +279,14 @@ class CompositeOpportunityEngine:
         stale_feeds = [feed for feed, freshness in freshness_by_feed.items() if freshness.stale]
         freshness_penalty = 30.0 if stale_feeds else 0.0
 
+        directional_quality_score = round(trend_score * 0.8 + relative_strength_score * 0.2)
         component_values = [
-            ScoreComponent(name="trend", raw=trend_score, contribution=round(trend_score * 0.18, 2)),
+            ScoreComponent(
+                name="directional_quality",
+                raw=directional_quality_score,
+                contribution=round(directional_quality_score * 0.18, 2),
+                note="Trend and relative strength share one directional-quality component to avoid double counting.",
+            ),
             ScoreComponent(name="chart", raw=chart_score, contribution=round(chart_score * 0.16, 2)),
             ScoreComponent(
                 name="volume_liquidity",
@@ -278,21 +303,16 @@ class CompositeOpportunityEngine:
                 raw=catalyst_score,
                 contribution=round(catalyst_score * 0.07, 2),
             ),
-            ScoreComponent(
-                name="relative_strength",
-                raw=relative_strength_score,
-                contribution=round(relative_strength_score * 0.05, 2),
-            ),
             ScoreComponent(name="options", raw=options_score, contribution=round(options_score * 0.03, 2)),
         ]
-        for family, contribution in family_contributions.items():
+        for cluster, contribution in family_contributions.items():
             component_values.append(
                 ScoreComponent(
-                    name=f"family:{family}",
-                    raw=family_raw[family],
-                    cap=self.family_caps.get(family),
+                    name=f"cluster:{cluster}",
+                    raw=cluster_raw[cluster],
+                    cap=cluster_caps.get(cluster),
                     contribution=contribution,
-                    note="Capped so correlated strategies cannot stack unlimited confidence.",
+                    note="Confirmation contribution is capped by independent evidence cluster.",
                 )
             )
         raw_component_score = sum(component.contribution for component in component_values)
@@ -405,8 +425,8 @@ class CompositeOpportunityEngine:
             trend_score_5m=timeframe_scores.get("5m", trend_score),
             trend_score_15m=timeframe_scores.get("15m", trend_score),
             trend_score_1h=timeframe_scores.get("1h", trend_score),
-            trend_score_daily=timeframe_scores.get("daily", trend_score),
-            trend_score_weekly=timeframe_scores.get("weekly", trend_score),
+            trend_score_daily=timeframe_scores.get("daily", 50),
+            trend_score_weekly=timeframe_scores.get("weekly", 50),
             trend_timeframe_scores=timeframe_scores,
             chart_score=chart_score,
             catalyst_score=catalyst_score,
@@ -492,7 +512,7 @@ class CompositeOpportunityEngine:
         conflict_messages: list[str],
     ) -> str:
         confirmations = (
-            ", ".join(sorted({signal.family.value.replace("_", " ") for signal in confirming}))
+            ", ".join(sorted({confirmation_cluster(signal.family).replace("_", " ") for signal in confirming}))
             or "no independent confirmation"
         )
         conflicts = ", ".join(sorted({signal.strategy.replace("_", " ") for signal in conflicting}))

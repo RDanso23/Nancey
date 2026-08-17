@@ -18,7 +18,10 @@ def completed_trade_ledger(journal: list[TradeJournalEntry]) -> list[CompletedTr
             continue
         fees = round(_fees(entry), 4)
         slippage = round(_slippage(entry), 4)
-        net_pnl = round(_fill_based_net_pnl(entry), 4)
+        # Preserve fill-level precision across the ledger. Rounding every trade before
+        # aggregation can accumulate pennies of artificial reconciliation error over
+        # hundreds of trades even when broker cash accounting is exact.
+        net_pnl = _fill_based_net_pnl(entry)
         ledger.append(
             CompletedTradeLedgerEntry(
                 journal_id=entry.id,
@@ -29,7 +32,7 @@ def completed_trade_ledger(journal: list[TradeJournalEntry]) -> list[CompletedTr
                 opened_at=entry.timestamp,
                 closed_at=_closed_at(entry),
                 quantity=entry.quantity,
-                gross_pnl=round(net_pnl + fees, 4),
+                gross_pnl=net_pnl + fees,
                 fees=fees,
                 net_pnl=net_pnl,
                 slippage=slippage,

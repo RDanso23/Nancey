@@ -1,0 +1,282 @@
+name: Final Nancy Hardening Validation
+
+on:
+  push:
+    branches:
+      - agent/nancy-hardening-pass
+    paths:
+      - scripts/final_validation_trigger.txt
+  workflow_dispatch:
+
+concurrency:
+  group: nancy-alpaca-historical-research
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout exact hardening branch
+        uses: actions/checkout@v4
+        with:
+          ref: agent/nancy-hardening-pass
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend
+        id: install
+        continue-on-error: true
+        run: python -m pip install -e '.[dev]'
+
+      - name: Ruff product and hardening regressions
+        id: lint
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        run: |
+          ruff check app \
+            ../tests/backend/test_strategy_conflict_deadlock.py \
+            ../tests/backend/test_catalyst_scoring.py \
+            ../tests/backend/test_replay_close_management.py \
+            ../tests/backend/test_real_historical_replay.py \
+            ../tests/backend/test_hardening_regressions.py \
+            ../tests/backend/test_partial_exit_integrity.py \
+            ../tests/backend/test_restart_and_api_hardening.py \
+            ../tests/backend/test_research_strategy_hardening.py \
+            ../tests/backend/test_confirmation_churn.py \
+            ../tests/backend/test_data_integrity_hardening.py \
+            ../tests/backend/test_signal_risk_integrity.py \
+            ../tests/backend/test_parallel_market_stream.py \
+            ../tests/backend/test_point_in_time_evidence.py
+
+      - name: Initialize clean test database
+        id: database
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+
+          asyncio.run(main())
+          PY
+
+      - name: Run complete backend test suite
+        id: tests
+        if: steps.install.outcome == 'success' && steps.database.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          pytest -q > /tmp/nancy-pytest.txt 2>&1
+          code=$?
+          set -e
+          cat /tmp/nancy-pytest.txt
+          exit "$code"
+
+      - name: Verify SIP historical access
+        id: sip
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        env:
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
+          NANCY_REPLAY_ALPACA_FEED: sip
+          NANCY_REPLAY_REQUIRE_REAL_EXECUTION_QUOTES: 'true'
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date
+          from app.adapters.market_data.replay import HistoricalReplayProvider
+          from app.config import Settings
+
+          async def main():
+              provider = HistoricalReplayProvider(Settings(), date(2026, 1, 2))
+              await provider.initialize()
+              bars = await provider.get_bars('SPY', limit=5)
+              if not bars:
+                  raise RuntimeError('No real SIP SPY historical bars returned')
+              if 'sip' not in provider.historical_data_source.lower():
+                  raise RuntimeError(f'Expected SIP source, got {provider.historical_data_source}')
+              print(f'SIP_REAL_BAR_CHECK={provider.historical_data_source}:{len(bars)}:{bars[-1].timestamp.isoformat()}')
+
+          asyncio.run(main())
+          PY
+
+      - name: Run real SIP January-August validation
+        id: replay
+        if: steps.install.outcome == 'success' && steps.tests.outcome == 'success' && steps.sip.outcome == 'success'
+        continue-on-error: true
+        env:
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
+          NANCY_REPLAY_ALPACA_FEED: sip
+          NANCY_REPLAY_REQUIRE_REAL_EXECUTION_QUOTES: 'true'
+        run: |
+          python - <<'PY'
+          import asyncio
+          import json
+          import subprocess
+          from datetime import UTC, date, datetime
+          from pathlib import Path
+
+          from app.config import Settings
+          from app.domain.schemas import ValidationRunRequest
+          from app.domain.validation import BlindValidationEngine
+          from app.persistence.journal import JournalRepository
+
+          async def main():
+              settings = Settings(nancy_paper_slippage_bps=8)
+              result = await BlindValidationEngine(settings, JournalRepository()).run_blind_historical(
+                  ValidationRunRequest(
+                      start_date=date(2026, 1, 2),
+                      end_date=date(2026, 8, 14),
+                      starting_balance=2000,
+                      official=False,
+                      tick_minutes=15,
+                      label='Final Nancy hardening SIP + real execution NBBO validation',
+                  )
+              )
+              m = result.metrics
+              receipt = {
+                  'generated_at': datetime.now(tz=UTC).isoformat(),
+                  'validated_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd='..', text=True).strip(),
+                  'data_source': 'alpaca_sip_real_1min_bars_real_execution_nbbo',
+                  'real_historical_data': result.data_quality.real_historical_data,
+                  'metrics_reconciled': result.data_quality.metrics_reconciled,
+                  'reconciliation_error': result.data_quality.reconciliation_error,
+                  'status': result.status.value,
+                  'starting_balance': m.starting_balance,
+                  'ending_balance': m.ending_balance,
+                  'net_pnl': m.net_pnl,
+                  'return_pct': m.return_pct,
+                  'total_trades': m.total_trades,
+                  'winning_trades': m.winning_trades,
+                  'losing_trades': m.losing_trades,
+                  'win_rate': m.win_rate,
+                  'average_winner': m.average_winner,
+                  'average_loser': m.average_loser,
+                  'largest_winner': m.largest_winner,
+                  'largest_loser': m.largest_loser,
+                  'expectancy_per_trade': m.expectancy_per_trade,
+                  'profit_factor': m.profit_factor,
+                  'average_holding_period_seconds': m.average_holding_period_seconds,
+                  'maximum_drawdown': m.maximum_drawdown,
+                  'maximum_drawdown_pct': m.maximum_drawdown_pct,
+                  'high_conviction': m.high_conviction_performance,
+                  'strategy_pnl': m.performance_by_strategy,
+                  'regime_pnl': m.performance_by_market_regime,
+                  'time_of_day_pnl': m.performance_by_time_of_day,
+                  'score_bucket_pnl': m.performance_by_opportunity_score_bucket,
+                  'failure_reasons': result.failure_reasons,
+                  'data_quality_notes': result.data_quality.notes,
+                  'modeling_substitutions': result.data_quality.substitutions_modeling,
+                  'unavailable_news': result.data_quality.unavailable_news,
+                  'unavailable_sec_filings': result.data_quality.unavailable_sec_filings,
+                  'unavailable_macro': result.data_quality.unavailable_macro,
+                  'missing_option_chains': result.data_quality.missing_option_chains,
+              }
+              receipt['data_integrity_pass'] = bool(
+                  receipt['real_historical_data']
+                  and receipt['metrics_reconciled']
+                  and abs(float(receipt['reconciliation_error'])) <= 0.01
+              )
+              receipt['strategy_positive'] = bool(
+                  float(receipt['net_pnl']) > 0
+                  and float(receipt['expectancy_per_trade']) > 0
+                  and float(receipt['profit_factor']) > 1.0
+              )
+              Path('../docs/final-validation-receipt.json').write_text(
+                  json.dumps(receipt, indent=2, sort_keys=True) + '\n'
+              )
+
+          asyncio.run(main())
+          PY
+
+      - name: Always write stage outcomes into receipt
+        if: always()
+        working-directory: .
+        env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          LINT_OUTCOME: ${{ steps.lint.outcome }}
+          DATABASE_OUTCOME: ${{ steps.database.outcome }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          SIP_OUTCOME: ${{ steps.sip.outcome }}
+          REPLAY_OUTCOME: ${{ steps.replay.outcome }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          from datetime import UTC, datetime
+          from pathlib import Path
+
+          path = Path('docs/final-validation-receipt.json')
+          receipt = json.loads(path.read_text()) if path.exists() else {}
+          receipt.setdefault('generated_at', datetime.now(tz=UTC).isoformat())
+          receipt.setdefault('validated_commit', subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip())
+          receipt['stage_outcomes'] = {
+              'install': os.environ['INSTALL_OUTCOME'],
+              'lint': os.environ['LINT_OUTCOME'],
+              'database': os.environ['DATABASE_OUTCOME'],
+              'tests': os.environ['TESTS_OUTCOME'],
+              'sip': os.environ['SIP_OUTCOME'],
+              'replay': os.environ['REPLAY_OUTCOME'],
+          }
+          pytest_log = Path('/tmp/nancy-pytest.txt')
+          if pytest_log.exists() and receipt['stage_outcomes']['tests'] != 'success':
+              receipt['pytest_failure_tail'] = '\n'.join(pytest_log.read_text(errors='replace').splitlines()[-60:])
+          else:
+              receipt.pop('pytest_failure_tail', None)
+          receipt['pipeline_pass'] = all(
+              receipt['stage_outcomes'][name] == 'success'
+              for name in ('install', 'lint', 'database', 'tests', 'sip', 'replay')
+          )
+          receipt.setdefault('data_integrity_pass', False)
+          receipt.setdefault('strategy_positive', False)
+          path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
+          PY
+
+      - name: Commit validation receipt
+        if: always()
+        working-directory: .
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/final-validation-receipt.json
+          git commit -m "Record final Nancy hardening validation receipt"
+          git push origin HEAD:agent/nancy-hardening-pass
+
+      - name: Enforce final validation gate
+        if: always()
+        working-directory: .
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          receipt = json.loads(Path('docs/final-validation-receipt.json').read_text())
+          if not receipt.get('pipeline_pass'):
+              raise SystemExit('Final validation pipeline failed; inspect receipt stage_outcomes')
+          if not receipt.get('data_integrity_pass'):
+              raise SystemExit('Final validation failed data-integrity gate')
+          PY

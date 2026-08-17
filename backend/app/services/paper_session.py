@@ -1,5 +1,5 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.base import MarketDataProvider
@@ -15,6 +15,7 @@ from app.domain.enums import (
     PaperSessionState,
 )
 from app.domain.execution import ExecutionIntelligenceEngine
+from app.domain.regime_filter import adaptive_stop_distance_pct, assess_entry_regime
 from app.domain.risk import RiskManager, sector_for_symbol
 from app.domain.schemas import (
     AccountSnapshot,
@@ -66,11 +67,14 @@ class AutonomousPaperTrader:
         )
         self.positions: dict[str, ManagedPosition] = {}
         self.journal_cache: dict[str, TradeJournalEntry] = {}
+        self.last_exit_at: dict[str, object] = {}
         self._task: asyncio.Task[None] | None = None
 
     async def reconcile_on_startup(self) -> None:
         latest = await self.repository.latest_session()
         restored_positions = await self.repository.open_positions()
+        if latest and latest.broker_state:
+            self.broker.restore_state(latest.broker_state)
         if latest:
             self.status.session_id = latest.session_id
             self.status.started_at = latest.started_at
@@ -83,6 +87,12 @@ class AutonomousPaperTrader:
             self.status.risk_events = latest.risk_events
             self.status.state = PaperSessionState.STOPPED
             self.status.last_action = "reconciled"
+            for entry in await self.repository.list_journal(latest.session_id, limit=1000):
+                if entry.exit and entry.exit.get("timestamp"):
+                    try:
+                        self.last_exit_at[entry.ticker] = datetime.fromisoformat(str(entry.exit["timestamp"]))
+                    except ValueError:
+                        continue
 
         for managed in restored_positions:
             if managed.qty <= 0 or managed.entry_price <= 0:
@@ -187,6 +197,18 @@ class AutonomousPaperTrader:
         self.broker.set_market_open(market_session.orders_allowed)
         account = await self.broker.get_account()
         self.status.nancy_state = NancyState.MANAGING if self.positions else NancyState.SCANNING
+        preliminary_positions = await self.broker.get_positions()
+        preliminary_risk = self.risk.snapshot(
+            account, preliminary_positions, self.status.trades_today, []
+        )
+        scan_task = (
+            asyncio.create_task(
+                self.scanner.scan(account, preliminary_positions, preliminary_risk.score, limit=30)
+            )
+            if market_session.orders_allowed
+            else None
+        )
+        # Keep managing existing positions while independent symbol workers analyze the market.
         await self._manage_positions()
         account = await self.broker.get_account()
         risk_snapshot = self.risk.snapshot(
@@ -200,11 +222,18 @@ class AutonomousPaperTrader:
             for blocker in risk_snapshot.blockers:
                 if blocker not in self.status.risk_events:
                     self.status.risk_events.append(blocker)
-            if "Daily hard-loss threshold reached" in risk_snapshot.blockers:
-                await self.emergency_halt("Daily loss halt")
+            hard_halts = {
+                "Daily hard-loss threshold reached",
+                "Weekly hard drawdown reached",
+                "Monthly hard drawdown reached",
+            }
+            triggered = next((item for item in risk_snapshot.blockers if item in hard_halts), None)
+            if triggered:
+                await self.emergency_halt(f"Hard risk halt: {triggered}")
+        pre_scanned = await scan_task if scan_task is not None else None
         entries = []
         if self.status.state == PaperSessionState.RUNNING and market_session.orders_allowed:
-            entries = await self._scan_and_enter(account)
+            entries = await self._scan_and_enter(account, opportunities=pre_scanned)
         elif self.status.state == PaperSessionState.RUNNING:
             self.status.nancy_state = NancyState.MARKET_CLOSED
             self.status.last_action = "market_closed_watch"
@@ -281,22 +310,31 @@ class AutonomousPaperTrader:
             except Exception as exc:  # noqa: BLE001 - fail closed on unexpected loop errors
                 await self.emergency_halt(f"Autonomous loop failed closed: {exc.__class__.__name__}")
                 return
-            await asyncio.sleep(self.status.loop_interval_seconds)
+            stream_hub = getattr(self.market_data, "stream_hub", None)
+            if stream_hub is not None and getattr(stream_hub, "enabled", False):
+                batches = await stream_hub.wait_for_spikes(self.status.loop_interval_seconds)
+                if batches:
+                    self.status.last_action = "simultaneous_spike_batch_detected"
+            else:
+                await asyncio.sleep(self.status.loop_interval_seconds)
 
-    async def _scan_and_enter(self, account: AccountSnapshot) -> list[dict[str, object]]:
-        if self.status.trades_today >= self.settings.nancy_max_trades_per_day:
-            return []
+    async def _scan_and_enter(
+        self,
+        account: AccountSnapshot,
+        opportunities: list[CompositeOpportunity] | None = None,
+    ) -> list[dict[str, object]]:
         open_symbols = set(self.positions)
-        opportunities = await self.scanner.scan(
-            account,
-            await self.broker.get_positions(),
-            self.risk.snapshot(account, await self.broker.get_positions(), self.status.trades_today).score,
-            limit=30,
-        )
+        if opportunities is None:
+            opportunities = await self.scanner.scan(
+                account,
+                await self.broker.get_positions(),
+                self.risk.snapshot(
+                    account, await self.broker.get_positions(), self.status.trades_today
+                ).score,
+                limit=30,
+            )
         results: list[dict[str, object]] = []
         for opportunity in opportunities:
-            if self.status.trades_today >= self.settings.nancy_max_trades_per_day:
-                break
             if opportunity.symbol in open_symbols:
                 await self._journal_rejection(opportunity, ["Existing open position already covers symbol"])
                 continue
@@ -308,15 +346,40 @@ class AutonomousPaperTrader:
 
     async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:
         self.status.nancy_state = NancyState.EVALUATING
+        now = utc_now()
+        market_session = self._market_status()
+        if market_session.regular_close and not opportunity.high_conviction_candidate:
+            minutes_to_close = (market_session.regular_close - now).total_seconds() / 60
+            if minutes_to_close < self.settings.nancy_min_minutes_to_close_for_new_trade:
+                reason = "Too little regular-session time remains for a new non-high-conviction trade"
+                await self._journal_rejection(opportunity, [reason])
+                return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
+        last_exit = self.last_exit_at.get(opportunity.symbol)
+        if isinstance(last_exit, datetime) and now < last_exit + timedelta(minutes=self.settings.nancy_symbol_reentry_cooldown_minutes):
+            reason = "Same-symbol re-entry cooldown active"
+            await self._journal_rejection(opportunity, [reason])
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
         self.status.last_action = "evaluating"
         if opportunity.data_freshness.stale:
             await self._journal_rejection(opportunity, ["Data stale"])
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": ["Data stale"]}
+        regime = await assess_entry_regime(
+            self.market_data,
+            direction=opportunity.direction,
+            opportunity_score=opportunity.score,
+            relative_volume=opportunity.quote.relative_volume,
+        )
+        if not regime.allowed:
+            await self._journal_rejection(opportunity, [regime.reason])
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [regime.reason]}
         self.broker.set_quote(opportunity.quote)
         account = await self.broker.get_account()
         positions = await self.broker.get_positions()
-        stop_distance_pct = 0.035 if opportunity.high_conviction_candidate else 0.04
         entry_price = opportunity.quote.ask
+        symbol_bars = await self.market_data.get_bars(opportunity.symbol, limit=30)
+        stop_distance_pct = adaptive_stop_distance_pct(
+            symbol_bars, entry_price, high_conviction=opportunity.high_conviction_candidate
+        )
         stop_price = round(entry_price * (1 - stop_distance_pct), 2)
         target_price = round(entry_price * (1 + (stop_distance_pct * 2)), 2)
         approval = self.risk.approve_trade(
@@ -337,6 +400,11 @@ class AutonomousPaperTrader:
             approval.max_position_value,
             approval.planned_risk,
         )
+        journal.scanner_context["market_regime_gate"] = regime.as_dict()
+        if regime.size_multiplier < 1.0:
+            journal.approval_reasons.append(
+                f"Market regime scaled position to {regime.size_multiplier:.0%}"
+            )
         if not approval.approved:
             journal.decision = JournalDecision.REJECTED
             await self.repository.append_journal(journal)
@@ -355,7 +423,13 @@ class AutonomousPaperTrader:
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [execution.reason]}
 
         price = execution.limit_price or opportunity.quote.ask
-        qty = max(1, int(approval.max_position_value / max(price, 1)))
+        qty = int((approval.max_position_value * regime.size_multiplier) / max(price, 1))
+        if qty <= 0:
+            journal.decision = JournalDecision.REJECTED
+            journal.rejection_reasons.append("Position cap is below one whole share")
+            journal.rejection_reason_codes.append(DecisionReasonCode.EXECUTION_REJECTED)
+            await self.repository.append_journal(journal)
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": journal.rejection_reasons}
         self.status.nancy_state = NancyState.ENTERING
         self.status.last_action = "entering"
         order = Order(
@@ -386,19 +460,24 @@ class AutonomousPaperTrader:
                 OpportunityLifecycleState.MANAGING.value,
             ]
             journal.approval_reasons = approval.approval_reasons
+            fill_entry = filled.filled_avg_price or price
+            filled_stop_price = round(fill_entry * (1 - stop_distance_pct), 2)
+            filled_target_price = round(fill_entry * (1 + stop_distance_pct * 2), 2)
+            journal.stop = filled_stop_price
+            journal.targets = [filled_target_price]
             await self.repository.append_journal(journal)
             managed = ManagedPosition(
                 journal_id=journal.id,
                 symbol=opportunity.symbol,
                 qty=filled.filled_qty,
-                entry_price=filled.filled_avg_price or price,
-                current_price=filled.filled_avg_price or price,
-                stop_price=stop_price,
-                initial_stop_price=stop_price,
-                target_price=target_price,
-                trailing_stop_price=stop_price,
-                high_water_mark=filled.filled_avg_price or price,
-                low_water_mark=filled.filled_avg_price or price,
+                entry_price=fill_entry,
+                current_price=fill_entry,
+                stop_price=filled_stop_price,
+                initial_stop_price=filled_stop_price,
+                target_price=filled_target_price,
+                trailing_stop_price=filled_stop_price,
+                high_water_mark=fill_entry,
+                low_water_mark=fill_entry,
                 setup_type=opportunity.strategy,
                 high_conviction=opportunity.high_conviction_candidate,
             )
@@ -435,6 +514,13 @@ class AutonomousPaperTrader:
         decisions: list[PositionManagementDecision] = []
         for symbol, managed in list(self.positions.items()):
             quote = await self.market_data.get_quote(symbol)
+            quote_age = (utc_now() - quote.timestamp).total_seconds()
+            if quote_age > self.settings.nancy_paper_stale_quote_seconds:
+                managed.last_action = "management_blocked_stale_quote"
+                if "Stale quote blocked position management" not in self.status.risk_events:
+                    self.status.risk_events.append("Stale quote blocked position management")
+                await self.repository.upsert_position(managed, self.status.session_id)
+                continue
             self.broker.set_quote(quote)
             managed.current_price = quote.last
             managed.high_water_mark = max(managed.high_water_mark, quote.last)
@@ -447,10 +533,17 @@ class AutonomousPaperTrader:
                 managed.max_adverse_excursion,
                 (managed.low_water_mark - managed.entry_price) * managed.qty,
             )
-            if quote.last >= managed.entry_price * 1.03:
+            initial_risk_pct = max(
+                abs(managed.entry_price - managed.initial_stop_price) / max(managed.entry_price, 0.01),
+                0.005,
+            )
+            if quote.last >= managed.entry_price * (1 + initial_risk_pct):
                 managed.stop_price = max(managed.stop_price, managed.entry_price)
-            if quote.last >= managed.entry_price * 1.04:
-                managed.trailing_stop_price = max(managed.trailing_stop_price, round(managed.high_water_mark * 0.97, 2))
+            if quote.last >= managed.entry_price * (1 + initial_risk_pct * 1.5):
+                trail_pct = max(0.005, min(0.02, initial_risk_pct * 0.75))
+                managed.trailing_stop_price = max(
+                    managed.trailing_stop_price, round(managed.high_water_mark * (1 - trail_pct), 2)
+                )
 
             decision: PositionManagementDecision | None = None
             if quote.last <= managed.stop_price:
@@ -462,11 +555,21 @@ class AutonomousPaperTrader:
                     decision = await self._partial_profit(managed)
                 else:
                     decision = await self._exit_position(managed, "target")
+            elif (
+                utc_now() - managed.opened_at
+                >= timedelta(minutes=self.settings.nancy_stalled_trade_minutes)
+                and managed.max_favorable_excursion
+                < (managed.entry_price - managed.initial_stop_price)
+                * managed.qty
+                * self.settings.nancy_stalled_trade_min_mfe_r
+                and quote.last <= managed.entry_price * (1 + initial_risk_pct * 0.35)
+            ):
+                decision = await self._exit_position(managed, "stalled_trade")
             elif utc_now() - managed.opened_at > timedelta(hours=6, minutes=20):
                 decision = await self._exit_position(managed, "time_or_end_of_day")
             elif (
-                quote.last >= managed.entry_price * 1.05
-                and not managed.high_conviction
+                quote.last >= managed.entry_price * (1 + initial_risk_pct * 1.5)
+                and managed.high_conviction
                 and managed.pyramid_count == 0
                 and quote.relative_volume >= 1.5
             ):
@@ -484,12 +587,23 @@ class AutonomousPaperTrader:
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=qty, order_type=OrderType.MARKET)
         )
+        realized = ((order.filled_avg_price or managed.current_price) - managed.entry_price) * order.filled_qty
         managed.qty = max(0, managed.qty - order.filled_qty)
         managed.partial_profit_taken = True
         managed.stop_price = max(managed.stop_price, managed.entry_price)
-        managed.last_action = "partial_profit"
+        initial_risk = max(managed.entry_price - managed.initial_stop_price, managed.entry_price * 0.005)
+        managed.target_price = round(
+            managed.entry_price + initial_risk * self.settings.nancy_runner_target_r, 2
+        )
+        managed.last_action = "partial_profit_runner_active"
         await self.repository.upsert_position(managed, self.status.session_id)
-        await self._append_management_action(managed, "partial_profit", "Target reached; took partial and moved stop toward breakeven", order)
+        await self._append_management_action(
+            managed,
+            "partial_profit",
+            "Target reached; took partial and moved stop toward breakeven",
+            order,
+            realized_pnl=realized,
+        )
         return PositionManagementDecision(
             symbol=managed.symbol,
             action="partial_profit",
@@ -510,7 +624,28 @@ class AutonomousPaperTrader:
                 action="pyramid_rejected",
                 reason="Risk Meter did not allow adding to winner",
             )
-        add_value = min(account.buying_power, account.equity * 0.12)
+        positions = await self.broker.get_positions()
+        equity = max(account.equity, 1.0)
+        current_exposure = sum(abs(p.qty * p.market_price) for p in positions)
+        current_position_value = abs(managed.qty * reference_price)
+        max_concentration = (
+            self.settings.nancy_max_high_conviction_exposure_pct
+            if managed.high_conviction
+            else self.settings.nancy_max_position_concentration_pct
+        )
+        proposed_sector = sector_for_symbol(managed.symbol)
+        same_sector_exposure = sum(
+            abs(p.qty * p.market_price)
+            for p in positions
+            if (p.sector or sector_for_symbol(p.symbol)) == proposed_sector
+        )
+        add_value = min(
+            account.buying_power,
+            equity * 0.12,
+            max(0.0, equity * max_concentration - current_position_value),
+            max(0.0, equity * self.settings.nancy_max_portfolio_exposure_pct - current_exposure),
+            max(0.0, equity * self.settings.nancy_max_sector_exposure_pct - same_sector_exposure),
+        )
         qty = int(add_value / max(reference_price, 1))
         if qty <= 0:
             return PositionManagementDecision(symbol=managed.symbol, action="pyramid_rejected", reason="No buying power")
@@ -534,18 +669,61 @@ class AutonomousPaperTrader:
         )
 
     async def _exit_position(self, managed: ManagedPosition, reason: str) -> PositionManagementDecision:
+        requested_qty = managed.qty
         order = await self.broker.submit_order(
-            Order(symbol=managed.symbol, side=OrderSide.SELL, qty=managed.qty, order_type=OrderType.MARKET)
+            Order(symbol=managed.symbol, side=OrderSide.SELL, qty=requested_qty, order_type=OrderType.MARKET)
         )
+        if order.status not in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED} or order.filled_qty <= 0:
+            managed.last_action = "exit_rejected"
+            await self.repository.upsert_position(managed, self.status.session_id)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="exit_rejected",
+                reason=order.rejection_reason or f"{reason} exit received no fill",
+                qty=0,
+                order=order,
+                price=managed.current_price,
+            )
+
         exit_price = order.filled_avg_price or managed.current_price
         realized = (exit_price - managed.entry_price) * order.filled_qty
         managed.current_price = exit_price
-        managed.last_action = reason
+        remaining_qty = max(0.0, requested_qty - order.filled_qty)
         journal = await self._load_journal(managed.journal_id)
+
+        if remaining_qty > 1e-6:
+            managed.qty = remaining_qty
+            managed.last_action = f"{reason}_partial_exit"
+            await self.repository.upsert_position(managed, self.status.session_id)
+            if journal:
+                journal.decision = JournalDecision.MANAGED
+                journal.realized_pnl = round(journal.realized_pnl + realized, 2)
+                journal.management_actions.append(
+                    {
+                        "action": f"{reason}_partial_exit",
+                        "reason": "Exit order partially filled; residual position remains managed",
+                        "order": order.model_dump(mode="json"),
+                        "realized_pnl": round(realized, 2),
+                        "timestamp": utc_now().isoformat(),
+                    }
+                )
+                await self.repository.update_journal(journal)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="partial_exit",
+                reason=f"{reason} partially filled; residual remains open",
+                qty=order.filled_qty,
+                order=order,
+                price=exit_price,
+            )
+
+        managed.qty = 0.0
+        managed.last_action = reason
+        exit_time = utc_now()
         if journal:
             journal.decision = JournalDecision.EXITED
-            journal.exit = {"reason": reason, "order": order.model_dump(mode="json"), "price": exit_price}
-            journal.realized_pnl = round(realized, 2)
+            journal.exit = {"reason": reason, "order": order.model_dump(mode="json"), "price": exit_price, "timestamp": exit_time.isoformat()}
+            journal.realized_pnl = round(journal.realized_pnl + realized, 2)
             journal.pnl_pct = round((exit_price - managed.entry_price) / managed.entry_price, 4)
             journal.max_favorable_excursion = round(managed.max_favorable_excursion, 2)
             journal.max_adverse_excursion = round(managed.max_adverse_excursion, 2)
@@ -554,6 +732,7 @@ class AutonomousPaperTrader:
             await self.repository.update_journal(journal)
         await self.repository.close_position(managed)
         self.positions.pop(managed.symbol, None)
+        self.last_exit_at[managed.symbol] = exit_time
         return PositionManagementDecision(
             symbol=managed.symbol,
             action="exit",
@@ -564,21 +743,37 @@ class AutonomousPaperTrader:
         )
 
     async def _exit_all_positions(self, reason: str) -> None:
-        for managed in list(self.positions.values()):
-            await self._exit_position(managed, reason)
+        for _ in range(100):
+            if not self.positions:
+                return
+            before = sum(managed.qty for managed in self.positions.values())
+            for managed in list(self.positions.values()):
+                await self._exit_position(managed, reason)
+            after = sum(managed.qty for managed in self.positions.values())
+            if after >= before - 1e-6:
+                break
+        if self.positions:
+            self.status.risk_events.append("Unable to fully liquidate all paper positions; residual exposure remains")
 
     async def _append_management_action(
-        self, managed: ManagedPosition, action: str, reason: str, order: Order | None = None
+        self,
+        managed: ManagedPosition,
+        action: str,
+        reason: str,
+        order: Order | None = None,
+        realized_pnl: float = 0.0,
     ) -> None:
         journal = await self._load_journal(managed.journal_id)
         if not journal:
             return
         journal.decision = JournalDecision.MANAGED
+        journal.realized_pnl = round(journal.realized_pnl + realized_pnl, 2)
         journal.management_actions.append(
             {
                 "action": action,
                 "reason": reason,
                 "order": order.model_dump(mode="json") if order else None,
+                "realized_pnl": round(realized_pnl, 2),
                 "timestamp": utc_now().isoformat(),
             }
         )
@@ -654,6 +849,7 @@ class AutonomousPaperTrader:
         )
 
     async def _save_status(self, account: AccountSnapshot) -> None:
+        self.status.broker_state = self.broker.snapshot_state()
         self.status.realized_pnl = account.realized_pnl
         self.status.unrealized_pnl = account.unrealized_pnl
         self.status.daily_pnl = account.day_pnl
