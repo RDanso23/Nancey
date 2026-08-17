@@ -100,27 +100,54 @@ class ReplayPracticeTrader:
             starting_clock=latest.simulated_clock,
         )
         assert self.broker is not None
+        restored_positions = await self.repository.replay_open_positions(latest.session_id)
         if latest.broker_state:
             self.broker.restore_state(latest.broker_state)
-        for managed in await self.repository.replay_open_positions(latest.session_id):
-            self.positions[managed.symbol] = managed
-            self.broker.positions[managed.symbol] = Position(
-                symbol=managed.symbol,
-                qty=managed.qty,
-                avg_entry_price=managed.entry_price,
-                market_price=managed.current_price,
-                unrealized_pnl=(managed.current_price - managed.entry_price) * managed.qty,
-                sector=sector_for_symbol(managed.symbol),
-                stop_price=managed.stop_price,
-                target_price=managed.target_price,
-                trailing_stop_price=managed.trailing_stop_price,
-                high_water_mark=managed.high_water_mark,
-                low_water_mark=managed.low_water_mark,
-                current_management_action=managed.last_action,
-                high_conviction=managed.high_conviction,
-                setup_type=managed.setup_type,
-                journal_id=managed.journal_id,
+        elif restored_positions:
+            self.status.state = ReplaySessionState.HALTED
+            self.status.risk_events.append(
+                "Replay startup reconciliation failed: open positions exist without broker state"
             )
+            self.status.last_action = "halted_reconciliation_failure"
+            await self._save_status()
+            return
+
+        restored_symbols = {managed.symbol for managed in restored_positions}
+        if latest.broker_state and restored_symbols != set(self.broker.positions):
+            self.status.state = ReplaySessionState.HALTED
+            self.status.risk_events.append(
+                "Replay startup reconciliation failed: broker and managed-position symbols differ"
+            )
+            self.status.last_action = "halted_reconciliation_failure"
+            await self._save_status()
+            return
+
+        for managed in restored_positions:
+            broker_position = self.broker.positions.get(managed.symbol)
+            if (
+                managed.qty <= 0
+                or managed.entry_price <= 0
+                or broker_position is None
+                or abs(broker_position.qty - managed.qty) > 1e-6
+            ):
+                self.status.state = ReplaySessionState.HALTED
+                self.status.risk_events.append(
+                    f"Replay startup reconciliation failed: invalid or mismatched {managed.symbol} position"
+                )
+                self.status.last_action = "halted_reconciliation_failure"
+                await self._save_status()
+                return
+            self.positions[managed.symbol] = managed
+            broker_position.sector = sector_for_symbol(managed.symbol)
+            broker_position.stop_price = managed.stop_price
+            broker_position.target_price = managed.target_price
+            broker_position.trailing_stop_price = managed.trailing_stop_price
+            broker_position.high_water_mark = managed.high_water_mark
+            broker_position.low_water_mark = managed.low_water_mark
+            broker_position.current_management_action = managed.last_action
+            broker_position.high_conviction = managed.high_conviction
+            broker_position.setup_type = managed.setup_type
+            broker_position.journal_id = managed.journal_id
         if latest.state == ReplaySessionState.RUNNING:
             self.status.state = ReplaySessionState.PAUSED
             self.status.last_action = "recovered_paused_after_restart"

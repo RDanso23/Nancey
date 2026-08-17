@@ -80,6 +80,7 @@ class JournalRepository:
             realized_pnl=record.realized_pnl,
             risk_events=list(payload.get("risk_events", [])),
             last_action=str(payload.get("last_action", "restored")),
+            broker_state=dict(payload.get("broker_state") or {}),
         )
 
     async def update_session(self, status: PaperSessionStatus, ending_equity: float) -> None:

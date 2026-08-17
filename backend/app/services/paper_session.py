@@ -93,8 +93,33 @@ class AutonomousPaperTrader:
             )
             self.status.realized_pnl = latest.realized_pnl
             self.status.risk_events = latest.risk_events
-            self.status.state = PaperSessionState.STOPPED
+            self.status.broker_state = latest.broker_state
+            self.status.state = (
+                PaperSessionState.HALTED
+                if latest.state == PaperSessionState.HALTED
+                else PaperSessionState.STOPPED
+            )
             self.status.last_action = "reconciled"
+            if latest.broker_state:
+                self.broker.restore_state(latest.broker_state)
+
+        if restored_positions and (not latest or not latest.broker_state):
+            self.status.state = PaperSessionState.HALTED
+            self.status.risk_events.append(
+                "Startup reconciliation failed: open positions exist without persisted broker state"
+            )
+            self.status.last_action = "halted_reconciliation_failure"
+            return
+
+        restored_symbols = {managed.symbol for managed in restored_positions}
+        broker_symbols = set(self.broker.positions)
+        if latest and latest.broker_state and restored_symbols != broker_symbols:
+            self.status.state = PaperSessionState.HALTED
+            self.status.risk_events.append(
+                "Startup reconciliation failed: broker and managed-position symbols differ"
+            )
+            self.status.last_action = "halted_reconciliation_failure"
+            return
 
         for managed in restored_positions:
             if managed.qty <= 0 or managed.entry_price <= 0:
@@ -102,24 +127,25 @@ class AutonomousPaperTrader:
                 self.status.risk_events.append("Startup reconciliation failed: invalid position state")
                 self.status.last_action = "halted_reconciliation_failure"
                 return
+            broker_position = self.broker.positions.get(managed.symbol)
+            if broker_position is None or abs(broker_position.qty - managed.qty) > 1e-6:
+                self.status.state = PaperSessionState.HALTED
+                self.status.risk_events.append(
+                    f"Startup reconciliation failed: quantity mismatch for {managed.symbol}"
+                )
+                self.status.last_action = "halted_reconciliation_failure"
+                return
             self.positions[managed.symbol] = managed
-            self.broker.positions[managed.symbol] = Position(
-                symbol=managed.symbol,
-                qty=managed.qty,
-                avg_entry_price=managed.entry_price,
-                market_price=managed.current_price,
-                unrealized_pnl=(managed.current_price - managed.entry_price) * managed.qty,
-                sector=sector_for_symbol(managed.symbol),
-                stop_price=managed.stop_price,
-                target_price=managed.target_price,
-                trailing_stop_price=managed.trailing_stop_price,
-                high_water_mark=managed.high_water_mark,
-                low_water_mark=managed.low_water_mark,
-                current_management_action=managed.last_action,
-                high_conviction=managed.high_conviction,
-                setup_type=managed.setup_type,
-                journal_id=managed.journal_id,
-            )
+            broker_position.sector = sector_for_symbol(managed.symbol)
+            broker_position.stop_price = managed.stop_price
+            broker_position.target_price = managed.target_price
+            broker_position.trailing_stop_price = managed.trailing_stop_price
+            broker_position.high_water_mark = managed.high_water_mark
+            broker_position.low_water_mark = managed.low_water_mark
+            broker_position.current_management_action = managed.last_action
+            broker_position.high_conviction = managed.high_conviction
+            broker_position.setup_type = managed.setup_type
+            broker_position.journal_id = managed.journal_id
         if self.settings.nancy_auto_start_paper_session and self.status.state != PaperSessionState.HALTED:
             await self.start()
 
@@ -739,6 +765,7 @@ class AutonomousPaperTrader:
         self.status.realized_pnl = account.realized_pnl
         self.status.unrealized_pnl = account.unrealized_pnl
         self.status.daily_pnl = account.day_pnl
+        self.status.broker_state = self.broker.snapshot_state()
         await self.repository.update_session(self.status, account.equity)
 
     def _market_status(self):
