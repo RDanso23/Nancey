@@ -235,6 +235,7 @@ class DataQualityAuditor:
         provider: HistoricalReplayProvider,
         journal: list[TradeJournalEntry],
         leakage_events: int = 0,
+        evidence_engine=None,
     ) -> DataQualityReport:
         missing_option_chains = 1 if not provider.options_data_available else 0
         substitutions = list(provider.limitations)
@@ -244,18 +245,64 @@ class DataQualityAuditor:
             if "DATA_STALE" in {str(code) for code in entry.rejection_reason_codes}
         )
         invalid = leakage_events > 0
-        notes = []
+        real_historical = provider.historical_data_source != "basic_demo_historical"
+        news_available = bool(
+            real_historical
+            and evidence_engine
+            and getattr(evidence_engine, "news_feed_verified", False)
+        )
+        sec_available = bool(
+            real_historical
+            and evidence_engine
+            and getattr(evidence_engine, "sec_feed_verified", False)
+        )
+        macro_available = bool(
+            real_historical
+            and evidence_engine
+            and getattr(evidence_engine, "macro_feed_verified", False)
+        )
+        option_research_available = bool(
+            real_historical
+            and evidence_engine
+            and getattr(evidence_engine, "option_research_verified", False)
+        )
+        notes: list[str] = []
         if missing_option_chains:
-            notes.append("Historical option chains unavailable; option results are not counted as actual contract history.")
+            if option_research_available:
+                notes.append(
+                    "Historical option contracts/bars were available for research, but point-in-time historical option BBO execution remains unavailable; option trades are not counted."
+                )
+            else:
+                notes.append(
+                    "Historical executable option-chain/BBO data unavailable; option results are not counted as actual contract trades."
+                )
         if provider.historical_data_source == "basic_demo_historical":
-            notes.append("Basic demo historical bars are suitable for pipeline validation, not official profitability claims.")
-            notes.append("News, SEC filing, and macro replay feeds are not connected in Basic mode.")
+            notes.append(
+                "Basic demo historical bars are suitable for pipeline validation, not official profitability claims."
+            )
+            notes.append(
+                "News, SEC filing, and macro replay feeds are not connected in Basic mode."
+            )
+        else:
+            notes.append(
+                "Alpaca historical news feed was queried successfully with strict point-in-time filtering."
+                if news_available
+                else "Historical news feed was not verified for this session; catalyst/news signals stayed fail-closed."
+            )
+            if not sec_available:
+                notes.append(
+                    "Exact point-in-time SEC evidence was unavailable for this session; same-day date-only filing records were not used."
+                )
+            if not macro_available:
+                notes.append(
+                    "Point-in-time macro/FRED vintage was unavailable for this session and did not influence decisions."
+                )
         return DataQualityReport(
-            real_historical_data=provider.historical_data_source != "basic_demo_historical",
+            real_historical_data=real_historical,
             missing_option_chains=missing_option_chains,
-            unavailable_news=1,
-            unavailable_sec_filings=1,
-            unavailable_macro=1,
+            unavailable_news=0 if news_available else 1,
+            unavailable_sec_filings=0 if sec_available else 1,
+            unavailable_macro=0 if macro_available else 1,
             stale_records=stale_records,
             substitutions_modeling=substitutions,
             future_leakage_events=leakage_events,
@@ -591,7 +638,18 @@ class BlindValidationEngine:
             provider = trader.market_data
             regime = await self.regime_classifier.classify_provider(provider) if provider else "unknown"
             regime_by_date[session_date.isoformat()] = regime
-            day_quality = self.data_quality.audit_day(provider, journal) if provider else DataQualityReport(missing_bars=1, invalid=True)
+            evidence_engine = (
+                getattr(trader.scanner, "evidence_engine", None)
+                if trader.scanner is not None
+                else None
+            )
+            day_quality = (
+                self.data_quality.audit_day(
+                    provider, journal, evidence_engine=evidence_engine
+                )
+                if provider
+                else DataQualityReport(missing_bars=1, invalid=True)
+            )
             quality_reports.append(day_quality)
             all_journal.extend(journal)
             all_curve.extend(curve)

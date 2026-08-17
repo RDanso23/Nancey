@@ -7,6 +7,7 @@ import pandas as pd
 
 from app.adapters.market_data.alpaca import DEFAULT_SYMBOLS
 from app.adapters.market_data.base import MarketDataProvider
+from app.adapters.market_data.http_resilience import alpaca_request_gate
 from app.config import Settings
 from app.domain.bar_utils import resample_bars
 from app.domain.enums import MarketDataMode
@@ -183,7 +184,7 @@ class HistoricalReplayProvider(MarketDataProvider):
                 timeout=15,
                 transport=self._transport,
             ) as client:
-                response = await client.get("/v2/stocks/quotes", params=params, headers=headers)
+                response = await alpaca_request_gate.get(client, "/v2/stocks/quotes", params=params, headers=headers)
                 response.raise_for_status()
                 payload = response.json()
         except httpx.HTTPError as exc:
@@ -385,7 +386,7 @@ class HistoricalReplayProvider(MarketDataProvider):
                     request_params = dict(params)
                     if page_token:
                         request_params["page_token"] = page_token
-                    response = await client.get("/v2/stocks/bars", params=request_params, headers=headers)
+                    response = await alpaca_request_gate.get(client, "/v2/stocks/bars", params=request_params, headers=headers)
                     try:
                         response.raise_for_status()
                     except httpx.HTTPStatusError as exc:

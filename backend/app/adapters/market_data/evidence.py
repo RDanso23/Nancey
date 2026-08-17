@@ -5,6 +5,8 @@ from datetime import UTC, date, datetime, timedelta
 import httpx
 
 from app.adapters.market_data.alpaca import DEFAULT_SYMBOLS
+from app.adapters.market_data.http_resilience import alpaca_request_gate
+from app.adapters.market_data.news_streaming import AlpacaLiveNewsHub
 from app.config import Settings
 from app.domain.enums import SignalDirection
 
@@ -110,6 +112,12 @@ class PublicEvidenceEngine:
         self._sec_cache: dict[str, tuple[datetime, dict]] = {}
         self._macro_cache: dict[date, tuple[int, bool]] = {}
         self._option_cache: dict[tuple[str, str, str], OptionResearchSnapshot] = {}
+        self.live_news = AlpacaLiveNewsHub(settings)
+        self.news_feed_verified = False
+        self.news_feed_failures = 0
+        self.sec_feed_verified = False
+        self.macro_feed_verified = False
+        self.option_research_verified = False
 
     async def for_symbol(
         self,
@@ -172,14 +180,32 @@ class PublicEvidenceEngine:
                 and self._news_timestamp(item) <= as_of
             ]
 
+        await self.live_news.start([symbol])
+        streamed = self.live_news.items_for(
+            symbol,
+            as_of=as_of,
+            lookback_minutes=self.settings.nancy_replay_news_lookback_minutes,
+        )
         cached = self._live_news_cache.get(symbol)
         now = datetime.now(tz=UTC)
         if cached and (now - cached[0]).total_seconds() < 30:
-            return [item for item in cached[1] if self._news_timestamp(item) <= as_of]
-        start = as_of - timedelta(minutes=self.settings.nancy_replay_news_lookback_minutes)
-        items = await self._request_news([symbol], start, as_of)
-        self._live_news_cache[symbol] = (now, items)
-        return items
+            rest_items = [
+                item for item in cached[1] if self._news_timestamp(item) <= as_of
+            ]
+        else:
+            start = as_of - timedelta(
+                minutes=self.settings.nancy_replay_news_lookback_minutes
+            )
+            rest_items = await self._request_news([symbol], start, as_of)
+            self._live_news_cache[symbol] = (now, rest_items)
+        merged: dict[str, dict] = {}
+        for item in [*rest_items, *streamed]:
+            key = str(
+                item.get("id")
+                or f"{self._news_timestamp(item).isoformat()}:{item.get('headline', '')}"
+            )
+            merged[key] = item
+        return sorted(merged.values(), key=self._news_timestamp)
 
     async def _load_replay_day_news(self, replay_date: date) -> list[dict]:
         bounds = self.market_data.session_bounds(replay_date)
@@ -205,23 +231,30 @@ class PublicEvidenceEngine:
         }
         items: list[dict] = []
         page_token: str | None = None
-        async with httpx.AsyncClient(
-            base_url=self.settings.alpaca_market_data_base_url, timeout=15
-        ) as client:
-            for _ in range(20):
-                request_params = dict(params)
-                if page_token:
-                    request_params["page_token"] = page_token
-                response = await client.get("/v1beta1/news", params=request_params, headers=headers)
-                response.raise_for_status()
-                payload = response.json()
-                page = payload.get("news") or []
-                if not isinstance(page, list):
-                    raise TypeError("Alpaca news response had an unexpected format")
-                items.extend(item for item in page if isinstance(item, dict))
-                page_token = payload.get("next_page_token")
-                if not page_token:
-                    break
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.settings.alpaca_market_data_base_url, timeout=15
+            ) as client:
+                for _ in range(20):
+                    request_params = dict(params)
+                    if page_token:
+                        request_params["page_token"] = page_token
+                    response = await alpaca_request_gate.get(
+                        client, "/v1beta1/news", params=request_params, headers=headers
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+                    page = payload.get("news") or []
+                    if not isinstance(page, list):
+                        raise TypeError("Alpaca news response had an unexpected format")
+                    items.extend(item for item in page if isinstance(item, dict))
+                    page_token = payload.get("next_page_token")
+                    if not page_token:
+                        break
+        except httpx.HTTPError:
+            self.news_feed_failures += 1
+            raise
+        self.news_feed_verified = True
         return items
 
     def _score_news(
@@ -283,6 +316,7 @@ class PublicEvidenceEngine:
                 response = await client.get(f"https://data.sec.gov/submissions/CIK{cik}.json")
                 response.raise_for_status()
                 payload = response.json()
+                self.sec_feed_verified = True
             self._sec_cache[cik] = (now, payload)
         recent = (payload.get("filings") or {}).get("recent") or {}
         forms = recent.get("form") or []
@@ -349,6 +383,7 @@ class PublicEvidenceEngine:
                 )
                 response.raise_for_status()
                 observations = response.json().get("observations") or []
+                self.macro_feed_verified = True
             value = next(
                 (float(item["value"]) for item in observations if item.get("value") not in {None, "."}),
                 None,
@@ -384,6 +419,9 @@ class PublicEvidenceEngine:
                 )
         except (httpx.HTTPError, KeyError, TypeError, ValueError, RuntimeError):
             snapshot = OptionResearchSnapshot(source="unavailable")
+        self.option_research_verified = (
+            self.option_research_verified or snapshot.source.startswith("alpaca_")
+        )
         self._option_cache[cache_key] = snapshot
         return snapshot
 
@@ -405,8 +443,8 @@ class PublicEvidenceEngine:
         async with httpx.AsyncClient(
             base_url=self.settings.alpaca_market_data_base_url, timeout=12
         ) as client:
-            response = await client.get(
-                f"/v1beta1/options/snapshots/{symbol}", params=params, headers=headers
+            response = await alpaca_request_gate.get(
+                client, f"/v1beta1/options/snapshots/{symbol}", params=params, headers=headers
             )
             response.raise_for_status()
             snapshots = response.json().get("snapshots") or {}
@@ -462,7 +500,9 @@ class PublicEvidenceEngine:
             "limit": 200,
         }
         async with httpx.AsyncClient(base_url=self.settings.alpaca_paper_base_url, timeout=12) as client:
-            response = await client.get("/v2/options/contracts", params=params, headers=headers)
+            response = await alpaca_request_gate.get(
+                client, "/v2/options/contracts", params=params, headers=headers
+            )
             response.raise_for_status()
             contracts = response.json().get("option_contracts") or []
         if not contracts:
@@ -487,7 +527,9 @@ class PublicEvidenceEngine:
         async with httpx.AsyncClient(
             base_url=self.settings.alpaca_market_data_base_url, timeout=12
         ) as client:
-            response = await client.get("/v1beta1/options/bars", params=params, headers=headers)
+            response = await alpaca_request_gate.get(
+                client, "/v1beta1/options/bars", params=params, headers=headers
+            )
             response.raise_for_status()
             bars = (response.json().get("bars") or {}).get(contract_symbol) or []
         visible = [item for item in bars if self._timestamp(item.get("t")) <= as_of]
