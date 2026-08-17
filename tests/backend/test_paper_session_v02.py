@@ -1,4 +1,5 @@
 import pytest
+
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
@@ -8,6 +9,7 @@ from app.domain.schemas import (
     EquityCurvePoint,
     ManagedPosition,
     PaperSessionStatus,
+    Position,
     Quote,
     TradeJournalEntry,
 )
@@ -16,17 +18,26 @@ from app.services.paper_session import AutonomousPaperTrader
 
 
 class FakeRepository:
-    def __init__(self, positions: list[ManagedPosition] | None = None) -> None:
+    def __init__(
+        self,
+        positions: list[ManagedPosition] | None = None,
+        latest_status: PaperSessionStatus | None = None,
+    ) -> None:
         self.positions = positions or []
         self.entries: list[TradeJournalEntry] = []
         self.curve: list[EquityCurvePoint] = []
         self.updated = False
+        self.latest_status = latest_status or PaperSessionStatus(
+            session_id="session",
+            trades_today=2,
+            realized_pnl=12.5,
+        )
 
     async def create_session(self, starting_equity: float) -> PaperSessionStatus:
         return PaperSessionStatus(session_id="session", starting_equity=starting_equity, state="running")
 
     async def latest_session(self):
-        return PaperSessionStatus(session_id="session", trades_today=2, realized_pnl=12.5)
+        return self.latest_status
 
     async def update_session(self, status, ending_equity: float) -> None:
         self.updated = True
@@ -68,7 +79,14 @@ class EmptyScanner:
 class FakeMarketData(AlpacaBasicProvider):
     def __init__(self):
         super().__init__(Settings())
-        self.current = Quote(symbol="MSFT", bid=105, ask=105.2, last=105.1, volume=2_000_000, avg_volume=500_000)
+        self.current = Quote(
+            symbol="MSFT",
+            bid=105,
+            ask=105.2,
+            last=105.1,
+            volume=2_000_000,
+            avg_volume=500_000,
+        )
 
     async def get_quote(self, symbol: str) -> Quote:
         return self.current.model_copy(update={"symbol": symbol})
@@ -122,7 +140,16 @@ async def test_profit_pyramiding_adds_only_to_confirmed_winner():
     engine = build_engine(repository)
     engine.status.session_id = "session"
     engine.positions[managed.symbol] = managed
-    engine.broker.set_quote(Quote(symbol="MSFT", bid=100, ask=100.1, last=100, volume=2_000_000, avg_volume=500_000))
+    engine.broker.set_quote(
+        Quote(
+            symbol="MSFT",
+            bid=100,
+            ask=100.1,
+            last=100,
+            volume=2_000_000,
+            avg_volume=500_000,
+        )
+    )
     await engine.broker.submit_order(
         __import__("app.domain.schemas", fromlist=["Order"]).Order(
             symbol="MSFT",
@@ -139,7 +166,49 @@ async def test_profit_pyramiding_adds_only_to_confirmed_winner():
 
 
 @pytest.mark.asyncio
-async def test_restart_reconciliation_restores_open_positions():
+async def test_restart_reconciliation_restores_open_positions_with_broker_snapshot():
+    managed = ManagedPosition(
+        journal_id="journal",
+        symbol="MSFT",
+        qty=2,
+        entry_price=100,
+        current_price=101,
+        stop_price=96,
+        initial_stop_price=96,
+        target_price=108,
+        trailing_stop_price=96,
+        high_water_mark=101,
+        low_water_mark=100,
+        setup_type="momentum",
+    )
+    saved_broker = PaperBroker(starting_equity=2000, slippage_bps=0)
+    saved_broker.account.cash = 1800
+    saved_broker.positions["MSFT"] = Position(
+        symbol="MSFT",
+        qty=2,
+        avg_entry_price=100,
+        market_price=101,
+        unrealized_pnl=2,
+    )
+    latest = PaperSessionStatus(
+        session_id="session",
+        trades_today=2,
+        realized_pnl=12.5,
+        broker_state=saved_broker.snapshot_state(),
+    )
+    repository = FakeRepository([managed], latest_status=latest)
+    engine = build_engine(repository)
+
+    await engine.reconcile_on_startup()
+
+    assert "MSFT" in engine.positions
+    assert "MSFT" in engine.broker.positions
+    assert engine.broker.account.cash == 1800
+    assert engine.status.trades_today == 2
+
+
+@pytest.mark.asyncio
+async def test_restart_reconciliation_halts_if_open_positions_lack_broker_snapshot():
     managed = ManagedPosition(
         journal_id="journal",
         symbol="MSFT",
@@ -159,9 +228,9 @@ async def test_restart_reconciliation_restores_open_positions():
 
     await engine.reconcile_on_startup()
 
-    assert "MSFT" in engine.positions
-    assert "MSFT" in engine.broker.positions
-    assert engine.status.trades_today == 2
+    assert engine.status.state == "halted"
+    assert "MSFT" not in engine.positions
+    assert any("without persisted broker state" in event for event in engine.status.risk_events)
 
 
 @pytest.mark.asyncio
