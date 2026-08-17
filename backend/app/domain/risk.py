@@ -27,6 +27,7 @@ class RiskManager:
         positions: list[Position],
         trades_today: int = 0,
         system_blockers: list[str] | None = None,
+        enforce_normal_trade_budget: bool = True,
     ) -> RiskSnapshot:
         blockers = list(system_blockers or [])
         equity = max(account.equity, 1)
@@ -55,7 +56,10 @@ class RiskManager:
             score = max(score, 70)
             blockers.append("Maximum simultaneous positions reached")
         if account.day_pnl < 0:
-            score += min(int(abs(account.day_pnl) / equity / self.settings.nancy_daily_hard_loss_pct * 30), 30)
+            score += min(
+                int(abs(account.day_pnl) / equity / self.settings.nancy_daily_hard_loss_pct * 30),
+                30,
+            )
         if drawdown_mode == DrawdownMode.CAUTION:
             score += 10
         elif drawdown_mode == DrawdownMode.DEFENSIVE:
@@ -65,9 +69,19 @@ class RiskManager:
             blockers.append("Drawdown emergency halt active")
         if account.day_pnl / equity >= self.settings.nancy_profit_protection_start_pct:
             score += 10
+
+        # The absolute cap is never bypassable. The normal four-trade budget can be bypassed
+        # only inside approve_trade after an exceptional setup passes every stricter gate.
         if trades_today >= self.settings.nancy_max_trades_per_day:
             score += 35
             blockers.append("Maximum trades/day reached")
+        elif (
+            enforce_normal_trade_budget
+            and trades_today >= self.settings.nancy_normal_trades_per_day
+        ):
+            score += 35
+            blockers.append("Maximum trades/day reached")
+
         if daily_loss_remaining <= 0:
             score = max(score, 90)
             blockers.append("Daily hard-loss threshold reached")
@@ -118,7 +132,14 @@ class RiskManager:
         trades_today: int = 0,
         system_blockers: list[str] | None = None,
     ) -> TradeApproval:
-        snapshot = self.snapshot(account, positions, trades_today, system_blockers)
+        exceptional_precheck = self._exceptional_trade_precheck(opportunity, trades_today)
+        snapshot = self.snapshot(
+            account,
+            positions,
+            trades_today,
+            system_blockers,
+            enforce_normal_trade_budget=not exceptional_precheck,
+        )
         drawdown_mode = self.drawdown_mode(account)
         reasons: list[str] = []
         approval_reasons: list[str] = []
@@ -140,7 +161,10 @@ class RiskManager:
             reasons.append("Invalid stop distance")
         if self._material_signal_conflict(opportunity):
             reasons.append("Material signal conflict")
-        if opportunity.high_conviction_candidate and not self._high_conviction_requirements_pass(opportunity, snapshot):
+        if (
+            opportunity.high_conviction_candidate
+            and not self._high_conviction_requirements_pass(opportunity, snapshot)
+        ):
             reasons.append("High-Conviction evidence requirements failed")
 
         equity = max(account.equity, 1)
@@ -188,10 +212,42 @@ class RiskManager:
         )
         if (
             same_sector_exists
-            and self._same_sector_exposure_pct(positions, opportunity.symbol, max_position_value, equity)
+            and self._same_sector_exposure_pct(
+                positions,
+                opportunity.symbol,
+                max_position_value,
+                equity,
+            )
             > self.settings.nancy_max_sector_exposure_pct
         ):
             reasons.append("Sector/correlation exposure limit exceeded")
+
+        exceptional_override = False
+        if trades_today >= self.settings.nancy_normal_trades_per_day:
+            if trades_today >= self.settings.nancy_max_trades_per_day:
+                if "Maximum trades/day reached" not in reasons:
+                    reasons.append("Maximum trades/day reached")
+            elif not exceptional_precheck:
+                if "Maximum trades/day reached" not in reasons:
+                    reasons.append("Maximum trades/day reached")
+            else:
+                estimated_profit = self._estimated_target_profit(
+                    max_position_value,
+                    stop_distance_pct,
+                )
+                if estimated_profit < self.settings.nancy_exceptional_min_expected_profit_usd:
+                    reasons.append(
+                        "Exceptional trade projected profit below "
+                        f"${self.settings.nancy_exceptional_min_expected_profit_usd:.0f} threshold"
+                    )
+                elif snapshot.score > self.settings.nancy_exceptional_max_risk_meter:
+                    reasons.append("Exceptional trade risk meter above configured maximum")
+                else:
+                    exceptional_override = True
+                    approval_reasons.append(
+                        "Exceptional post-cap trade gate passed: "
+                        f"modeled target profit ${estimated_profit:.2f}"
+                    )
 
         approved = not reasons
         if approved:
@@ -203,6 +259,10 @@ class RiskManager:
                     f"Position cap {max_position_value:.2f} respects exposure limits",
                 ]
             )
+            if exceptional_override:
+                approval_reasons.append(
+                    f"Trade {trades_today + 1} allowed beyond normal daily budget under exceptional gate"
+                )
 
         return TradeApproval(
             approved=approved,
@@ -214,8 +274,40 @@ class RiskManager:
             drawdown_mode=drawdown_mode,
         )
 
+    def _exceptional_trade_precheck(self, opportunity: Opportunity, trades_today: int) -> bool:
+        if not self.settings.nancy_exceptional_trade_extension_enabled:
+            return False
+        if trades_today < self.settings.nancy_normal_trades_per_day:
+            return False
+        if trades_today >= self.settings.nancy_max_trades_per_day:
+            return False
+        if not self.settings.nancy_high_conviction_enabled or not opportunity.high_conviction_candidate:
+            return False
+        return (
+            opportunity.score >= self.settings.nancy_exceptional_min_score
+            and getattr(opportunity, "independent_confirmation_count", 4)
+            >= self.settings.nancy_exceptional_min_confirmations
+            and not getattr(opportunity, "conflicting_signals", [])
+            and opportunity.trend_score >= 95
+            and opportunity.chart_score >= 85
+            and opportunity.catalyst_score >= 60
+            and opportunity.execution_score >= 90
+            and opportunity.risk_meter <= self.settings.nancy_exceptional_max_risk_meter
+            and not opportunity.provenance.possible_mnpi
+        )
+
+    def _estimated_target_profit(self, position_value: float, stop_distance_pct: float) -> float:
+        if position_value <= 0 or stop_distance_pct <= 0:
+            return 0.0
+        target_move_pct = stop_distance_pct * 2
+        modeled_round_trip_slippage_pct = (self.settings.nancy_paper_slippage_bps / 10_000) * 2
+        net_target_move_pct = max(0.0, target_move_pct - modeled_round_trip_slippage_pct)
+        return round(position_value * net_target_move_pct, 2)
+
     def _high_conviction_requirements_pass(
-        self, opportunity: Opportunity, snapshot: RiskSnapshot
+        self,
+        opportunity: Opportunity,
+        snapshot: RiskSnapshot,
     ) -> bool:
         return (
             opportunity.score >= 97
