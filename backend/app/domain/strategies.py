@@ -4,6 +4,14 @@ from app.domain.enums import SignalDirection
 from app.domain.schemas import Bar, ChartSignal, Quote, StrategyMetric, StrategySignal, TrendScore
 
 
+OPTION_DIRECTIONS = {
+    SignalDirection.LONG_CALL,
+    SignalDirection.LONG_PUT,
+    SignalDirection.DEBIT_CALL_SPREAD,
+    SignalDirection.DEBIT_PUT_SPREAD,
+}
+
+
 @dataclass(slots=True)
 class StrategyContext:
     quote: Quote
@@ -136,7 +144,7 @@ class RuleBasedStrategy(BaseStrategy):
                     "earnings_score": context.earnings_score,
                 }
             )
-        if self.min_options_score:
+        if self.direction in OPTION_DIRECTIONS:
             metadata.update(
                 {
                     "option_contract_symbol": context.option_contract_symbol,
@@ -244,6 +252,9 @@ class StrategyRegistry:
                 1.1,
                 min_relative_strength=0.10,
             ),
+            # These are structural detectors only. The scanner/portfolio layer suppresses any
+            # option signal unless a real contract and executable point-in-time option quote are
+            # available. This keeps diagnostic logic testable without pretending bars are BBO.
             RuleBasedStrategy(
                 "bullish-options-momentum",
                 74,
@@ -251,8 +262,6 @@ class StrategyRegistry:
                 1.5,
                 SignalDirection.LONG_CALL,
                 required_patterns={"vwap_reclaim_or_hold"},
-                min_options_score=65,
-                require_options_execution=True,
             ),
             RuleBasedStrategy(
                 "bearish-options-momentum",
@@ -264,8 +273,6 @@ class StrategyRegistry:
                 forbidden_patterns={"breakout_pressure", "vwap_reclaim_or_hold"},
                 max_trend=40,
                 max_chart=60,
-                min_options_score=65,
-                require_options_execution=True,
             ),
         ]
         for strategy in self.strategies:
