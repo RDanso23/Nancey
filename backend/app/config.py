@@ -74,19 +74,33 @@ class Settings(BaseSettings):
 
     openai_api_key: SecretStr | None = None
 
+    @staticmethod
+    def _secret_is_set(secret: SecretStr | None) -> bool:
+        return bool(secret and secret.get_secret_value().strip())
+
     @property
     def is_live_configured(self) -> bool:
-        return bool(self.alpaca_live_api_key and self.alpaca_live_secret_key)
+        return self._secret_is_set(self.alpaca_live_api_key) and self._secret_is_set(
+            self.alpaca_live_secret_key
+        )
 
     @property
     def is_paper_configured(self) -> bool:
-        return bool(self.alpaca_paper_api_key and self.alpaca_paper_secret_key)
+        return self._secret_is_set(self.alpaca_paper_api_key) and self._secret_is_set(
+            self.alpaca_paper_secret_key
+        )
+
+    @property
+    def is_openai_configured(self) -> bool:
+        return self._secret_is_set(self.openai_api_key)
+
+    @property
+    def mutation_token_configured(self) -> bool:
+        return self._secret_is_set(self.nancy_api_mutation_token)
 
     @property
     def mutation_auth_required(self) -> bool:
-        return self.nancy_env.lower() not in {"development", "test"} or bool(
-            self.nancy_api_mutation_token
-        )
+        return self.nancy_env.lower() not in {"development", "test"} or self.mutation_token_configured
 
     @property
     def freshness_thresholds_seconds(self) -> dict[str, float]:
