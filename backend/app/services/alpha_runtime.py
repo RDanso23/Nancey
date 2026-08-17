@@ -8,6 +8,7 @@ from app.config import Settings
 from app.services.alpha_brain import AlphaIntelligenceBrain
 from app.services.alpha_scanner import build_alpha_scanner
 from app.services.alpha_traders import AlphaPaperTrader, AlphaReplayTrader
+from app.services.alpha_validation import AlphaBlindValidationEngine
 
 
 async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
@@ -25,6 +26,7 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
 
     runtime.alpha = paper_alpha
     runtime.replay_alpha = replay_alpha
+    runtime.validation = AlphaBlindValidationEngine(settings, runtime.repository)
     runtime.scanner = build_alpha_scanner(runtime.market_data, settings, paper_alpha)
     runtime.paper_session = AlphaPaperTrader(
         settings=settings,
@@ -68,6 +70,7 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
         return {
             "paper": self.alpha.status(account),
             "replay": self.replay_alpha.status(),
+            "validation": getattr(self.validation, "last_alpha_status", {}),
             "live_trading_enabled": self.settings.nancy_live_trading_enabled,
         }
 
@@ -81,7 +84,10 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
     runtime.alpha_installed = True
 
 
-async def start_alpha_paper_validation(runtime: Any, starting_balance: float = 2000.0) -> dict[str, object]:
+async def start_alpha_paper_validation(
+    runtime: Any,
+    starting_balance: float = 2000.0,
+) -> dict[str, object]:
     """Keep Alpha active during the existing 30-60 day paper-validation workflow."""
     await runtime.paper_session.stop(generate_report=False)
     config = runtime.validation.config_freezer.freeze(
