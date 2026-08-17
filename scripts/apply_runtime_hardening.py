@@ -10,17 +10,17 @@ def replace_once(path: str, old: str, new: str) -> None:
     file.write_text(text.replace(old, new, 1))
 
 
-BROKER = "backend/app/adapters/broker/paper.py"
+ALPACA = "backend/app/adapters/market_data/alpaca.py"
 
 replace_once(
-    BROKER,
-    '''from datetime import UTC, datetime\n''',
-    '''from datetime import UTC, datetime\nfrom zoneinfo import ZoneInfo\n''',
+    ALPACA,
+    '''    def _headers(self, *, required: bool = False) -> dict[str, str] | None:\n        if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:\n''',
+    '''    def _headers(self, *, required: bool = False) -> dict[str, str] | None:\n        if not self.settings.is_paper_configured:\n''',
 )
 replace_once(
-    BROKER,
-    '''    def _period_keys(self, value: datetime) -> dict[str, str]:\n        local_date = value.date()\n''',
-    '''    def _period_keys(self, value: datetime) -> dict[str, str]:\n        market_time = value if value.tzinfo is not None else value.replace(tzinfo=UTC)\n        local_date = market_time.astimezone(ZoneInfo("America/New_York")).date()\n''',
+    ALPACA,
+    '''            "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value(),\n            "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value(),\n''',
+    '''            "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value().strip(),\n            "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value().strip(),\n''',
 )
 
-print("Applied America/New_York period accounting hardening.")
+print("Applied blank Alpaca credential hardening.")
