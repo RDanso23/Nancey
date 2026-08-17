@@ -518,11 +518,16 @@ class BlindValidationEngine:
         self.thresholds = ValidationThresholds()
 
     async def run_blind_historical(self, request: ValidationRunRequest) -> ValidationRunResult:
-        data_provider = (
-            "full_market_historical_unavailable"
-            if request.data_mode == MarketDataMode.FULL_MARKET
-            else "basic_demo_historical"
-        )
+        if self.settings.nancy_replay_historical_source == "alpaca":
+            data_provider = (
+                f"alpaca_{self.settings.nancy_replay_alpaca_feed}_real_1min_bars_modeled_quotes"
+            )
+        else:
+            data_provider = (
+                "full_market_historical_unavailable"
+                if request.data_mode == MarketDataMode.FULL_MARKET
+                else "basic_demo_historical"
+            )
         config = self.config_freezer.freeze(
             starting_balance=request.starting_balance,
             deterministic_seed=request.deterministic_seed,

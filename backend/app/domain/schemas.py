@@ -248,6 +248,7 @@ class Opportunity(BaseModel):
     execution_score: int = Field(ge=0, le=100)
     risk_meter: int = Field(ge=0, le=100)
     high_conviction_candidate: bool = False
+    independent_confirmation_count: int = 0
     strategy: str
     thesis: str
     quote: Quote

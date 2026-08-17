@@ -259,9 +259,15 @@ class ReplayPracticeTrader:
             for blocker in risk_snapshot.blockers:
                 if blocker not in self.status.risk_events:
                     self.status.risk_events.append(blocker)
-            if "Daily hard-loss threshold reached" in risk_snapshot.blockers:
+            hard_halts = {
+                "Daily hard-loss threshold reached",
+                "Weekly hard drawdown reached",
+                "Monthly hard drawdown reached",
+            }
+            triggered = next((item for item in risk_snapshot.blockers if item in hard_halts), None)
+            if triggered:
                 await self.emergency_halt()
-                return {"action": "halted", "reason": "Daily hard-loss threshold reached"}
+                return {"action": "halted", "reason": triggered}
 
         entries: list[dict[str, object]] = []
         if self.status.state == ReplaySessionState.RUNNING and self.status.market_session.orders_allowed:
@@ -465,15 +471,11 @@ class ReplayPracticeTrader:
             await self._save_status()
 
     async def _scan_and_enter(self, account: AccountSnapshot) -> list[dict[str, object]]:
-        if self.status.trades_today >= self.settings.nancy_max_trades_per_day:
-            return []
         assert self.broker is not None
         open_symbols = set(self.positions)
         opportunities = (await self.scan_snapshot(limit=30)).opportunities
         results: list[dict[str, object]] = []
         for opportunity in opportunities:
-            if self.status.trades_today >= self.settings.nancy_max_trades_per_day:
-                break
             if opportunity.symbol in open_symbols:
                 await self._journal_rejection(opportunity, ["Existing replay position already covers symbol"])
                 continue
@@ -538,7 +540,13 @@ class ReplayPracticeTrader:
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [execution.reason]}
 
         price = execution.limit_price or opportunity.quote.ask
-        qty = max(1, int(approval.max_position_value / max(price, 1)))
+        qty = int(approval.max_position_value / max(price, 1))
+        if qty <= 0:
+            journal.decision = JournalDecision.REJECTED
+            journal.rejection_reasons.append("Position cap is below one whole share")
+            journal.rejection_reason_codes.append(DecisionReasonCode.EXECUTION_REJECTED)
+            await self.repository.append_replay_journal(journal)
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": journal.rejection_reasons}
         self.status.nancy_state = NancyState.ENTERING
         self.status.last_action = "replay_entering"
         order = Order(
@@ -568,19 +576,24 @@ class ReplayPracticeTrader:
                 ),
                 OpportunityLifecycleState.MANAGING.value,
             ]
+            fill_entry = filled.filled_avg_price or price
+            filled_stop_price = round(fill_entry * (1 - stop_distance_pct), 2)
+            filled_target_price = round(fill_entry * (1 + stop_distance_pct * 2), 2)
+            journal.stop = filled_stop_price
+            journal.targets = [filled_target_price]
             await self.repository.append_replay_journal(journal)
             managed = ManagedPosition(
                 journal_id=journal.id,
                 symbol=opportunity.symbol,
                 qty=filled.filled_qty,
-                entry_price=filled.filled_avg_price or price,
-                current_price=filled.filled_avg_price or price,
-                stop_price=stop_price,
-                initial_stop_price=stop_price,
-                target_price=target_price,
-                trailing_stop_price=stop_price,
-                high_water_mark=filled.filled_avg_price or price,
-                low_water_mark=filled.filled_avg_price or price,
+                entry_price=fill_entry,
+                current_price=fill_entry,
+                stop_price=filled_stop_price,
+                initial_stop_price=filled_stop_price,
+                target_price=filled_target_price,
+                trailing_stop_price=filled_stop_price,
+                high_water_mark=fill_entry,
+                low_water_mark=fill_entry,
                 setup_type=opportunity.strategy,
                 high_conviction=opportunity.high_conviction_candidate,
                 opened_at=self.status.simulated_clock or utc_now(),
@@ -612,6 +625,13 @@ class ReplayPracticeTrader:
         decisions: list[PositionManagementDecision] = []
         for symbol, managed in list(self.positions.items()):
             quote = await self.market_data.get_quote(symbol)
+            quote_age = (self.market_data.current_time() - quote.timestamp).total_seconds()
+            if quote_age > self.settings.nancy_replay_stale_quote_seconds:
+                managed.last_action = "management_blocked_stale_quote"
+                if "Stale quote blocked replay position management" not in self.status.risk_events:
+                    self.status.risk_events.append("Stale quote blocked replay position management")
+                await self.repository.upsert_replay_position(managed, self.status.session_id)
+                continue
             self.broker.set_quote(quote)
             managed.current_price = quote.last
             managed.high_water_mark = max(managed.high_water_mark, quote.last)
@@ -693,7 +713,28 @@ class ReplayPracticeTrader:
         risk_snapshot = self.risk.snapshot(account, await self.broker.get_positions(), self.status.trades_today, self.status.risk_events)
         if risk_snapshot.score >= 50:
             return PositionManagementDecision(symbol=managed.symbol, action="pyramid_rejected", reason="Risk Meter did not allow replay pyramid")
-        add_value = min(account.buying_power, account.equity * 0.12)
+        positions = await self.broker.get_positions()
+        equity = max(account.equity, 1.0)
+        current_exposure = sum(abs(p.qty * p.market_price) for p in positions)
+        current_position_value = abs(managed.qty * reference_price)
+        max_concentration = (
+            self.settings.nancy_max_high_conviction_exposure_pct
+            if managed.high_conviction
+            else self.settings.nancy_max_position_concentration_pct
+        )
+        proposed_sector = sector_for_symbol(managed.symbol)
+        same_sector_exposure = sum(
+            abs(p.qty * p.market_price)
+            for p in positions
+            if (p.sector or sector_for_symbol(p.symbol)) == proposed_sector
+        )
+        add_value = min(
+            account.buying_power,
+            equity * 0.12,
+            max(0.0, equity * max_concentration - current_position_value),
+            max(0.0, equity * self.settings.nancy_max_portfolio_exposure_pct - current_exposure),
+            max(0.0, equity * self.settings.nancy_max_sector_exposure_pct - same_sector_exposure),
+        )
         qty = int(add_value / max(reference_price, 1))
         if qty <= 0:
             return PositionManagementDecision(symbol=managed.symbol, action="pyramid_rejected", reason="No buying power")

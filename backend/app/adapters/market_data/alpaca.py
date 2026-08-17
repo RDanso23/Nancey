@@ -68,8 +68,13 @@ class AlpacaBasicProvider(MarketDataProvider):
                             volume=250_000,
                             avg_volume=500_000,
                         )
-            except httpx.HTTPError:
-                pass
+            except httpx.HTTPError as exc:
+                raise RuntimeError(
+                    f"Alpaca real quote request failed for {symbol}; demo fallback is disabled when credentials are configured."
+                ) from exc
+            raise RuntimeError(
+                f"Alpaca real quote response for {symbol} did not contain a usable bid/ask; demo fallback is disabled."
+            )
         return self._demo_quote(symbol)
 
     async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
@@ -99,8 +104,13 @@ class AlpacaBasicProvider(MarketDataProvider):
                             )
                             for item in payload
                         ]
-            except httpx.HTTPError:
-                pass
+            except httpx.HTTPError as exc:
+                raise RuntimeError(
+                    f"Alpaca real bars request failed for {symbol}; demo fallback is disabled when credentials are configured."
+                ) from exc
+            raise RuntimeError(
+                f"Alpaca real bars response for {symbol} was empty; demo fallback is disabled."
+            )
         return self._demo_bars(symbol, limit)
 
     async def entitlement_test(self) -> DataCapability:
@@ -175,8 +185,13 @@ class AlpacaFullMarketProvider(AlpacaBasicProvider):
                     ]
                     if symbols:
                         return symbols
-            except httpx.HTTPError:
-                pass
+            except httpx.HTTPError as exc:
+                raise RuntimeError(
+                    "Alpaca tradable-symbol request failed; default-symbol fallback is disabled when credentials are configured."
+                ) from exc
+            raise RuntimeError(
+                "Alpaca returned no tradable symbols; default-symbol fallback is disabled when credentials are configured."
+            )
         return DEFAULT_SYMBOLS
 
     async def entitlement_test(self) -> DataCapability:

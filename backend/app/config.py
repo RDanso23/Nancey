@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     nancy_turbo_enabled: bool = True
     nancy_high_conviction_enabled: bool = True
     nancy_max_trades_per_day: int = 4
+    nancy_max_exceptional_trades_per_day: int = 2
+    nancy_exceptional_trade_min_expected_reward_usd: float = 500.0
     nancy_max_simultaneous_positions: int = 3
     nancy_max_portfolio_exposure_pct: float = 0.90
     nancy_max_position_concentration_pct: float = 0.38
@@ -41,6 +43,7 @@ class Settings(BaseSettings):
     nancy_paper_loop_interval_seconds: float = 5.0
     nancy_paper_slippage_bps: float = 8.0
     nancy_paper_stale_quote_seconds: float = 30.0
+    nancy_replay_stale_quote_seconds: float = 90.0
     nancy_allow_extended_hours_paper: bool = False
     nancy_stale_trade_seconds: float = 15.0
     nancy_stale_bar_seconds: float = 180.0

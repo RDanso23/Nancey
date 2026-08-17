@@ -1,5 +1,3 @@
-from collections import Counter
-
 from app.config import Settings
 from app.domain.enums import DrawdownMode, RiskLevel
 from app.domain.schemas import AccountSnapshot, Opportunity, Position, RiskSnapshot, TradeApproval
@@ -38,11 +36,17 @@ class RiskManager:
             equity * self.settings.nancy_monthly_hard_drawdown_pct
         ) + account.month_pnl
 
-        exposure = sum(abs(p.qty * p.market_price) for p in positions)
-        concentration = exposure / equity if equity else 0
-        sectors = Counter(p.sector or "unknown" for p in positions)
-        top_sector_count = sectors.most_common(1)[0][1] if sectors else 0
-        sector_concentration = top_sector_count / len(positions) if positions else 0
+        position_exposures = [abs(p.qty * p.market_price) for p in positions]
+        largest_position_exposure = max(position_exposures, default=0.0)
+        concentration = largest_position_exposure / equity if equity else 0
+        sector_exposures: dict[str, float] = {}
+        for position in positions:
+            sector = position.sector or sector_for_symbol(position.symbol)
+            sector_exposures[sector] = sector_exposures.get(sector, 0.0) + abs(
+                position.qty * position.market_price
+            )
+        top_sector_exposure = max(sector_exposures.values(), default=0.0)
+        sector_concentration = top_sector_exposure / equity if equity else 0
         drawdown_mode = self.drawdown_mode(account)
 
         score = 10
@@ -65,9 +69,8 @@ class RiskManager:
             blockers.append("Drawdown emergency halt active")
         if account.day_pnl / equity >= self.settings.nancy_profit_protection_start_pct:
             score += 10
-        if trades_today >= self.settings.nancy_max_trades_per_day:
-            score += 35
-            blockers.append("Maximum trades/day reached")
+        # Trade-frequency gating is opportunity-aware and is enforced in approve_trade().
+        # Do not inflate the generic risk meter solely because the normal daily slot count is used.
         if daily_loss_remaining <= 0:
             score = max(score, 90)
             blockers.append("Daily hard-loss threshold reached")
@@ -82,7 +85,7 @@ class RiskManager:
 
         score = min(max(score, 0), 100)
         correlation_note = "No material concentration detected"
-        if sector_concentration >= 0.5 and len(positions) >= 2:
+        if sector_concentration >= 0.40 and len(positions) >= 2:
             correlation_note = "Multiple positions share a sector; treat as correlated exposure"
 
         return RiskSnapshot(
@@ -178,6 +181,27 @@ class RiskManager:
         )
         if max_position_value <= 0:
             reasons.append("No remaining buying-power or exposure capacity")
+        if trades_today >= self.settings.nancy_max_trades_per_day:
+            exceptional_limit = (
+                self.settings.nancy_max_trades_per_day
+                + self.settings.nancy_max_exceptional_trades_per_day
+            )
+            if trades_today >= exceptional_limit:
+                reasons.append("Maximum exceptional trades/day reached")
+            elif not self._exceptional_trade_override_pass(
+                opportunity, snapshot, max_position_value, stop_distance_pct
+            ):
+                reasons.append("Maximum trades/day reached")
+                reasons.append(
+                    "Exceptional override requires a high-conviction setup with >= $500 risk-adjusted expected reward"
+                )
+            else:
+                expected_reward = self._risk_adjusted_expected_reward(
+                    opportunity, max_position_value, stop_distance_pct
+                )
+                approval_reasons.append(
+                    f"Exceptional trade override passed with ${expected_reward:.2f} risk-adjusted expected reward"
+                )
         if max_position_value / equity > max_concentration + 0.001:
             reasons.append("Position concentration limit exceeded")
         if current_exposure / equity >= self.settings.nancy_max_portfolio_exposure_pct:
@@ -214,12 +238,45 @@ class RiskManager:
             drawdown_mode=drawdown_mode,
         )
 
+    def _risk_adjusted_expected_reward(
+        self, opportunity: Opportunity, position_value: float, stop_distance_pct: float
+    ) -> float:
+        gross_target_reward = max(0.0, position_value * stop_distance_pct * 2.0)
+        raw_confidence = float(getattr(opportunity, "confidence", opportunity.score) or 0)
+        confidence = raw_confidence / 100.0 if raw_confidence > 1.0 else raw_confidence
+        confidence = min(max(confidence, 0.0), 1.0)
+        return gross_target_reward * confidence
+
+    def _exceptional_trade_override_pass(
+        self,
+        opportunity: Opportunity,
+        snapshot: RiskSnapshot,
+        position_value: float,
+        stop_distance_pct: float,
+    ) -> bool:
+        expected_reward = self._risk_adjusted_expected_reward(
+            opportunity, position_value, stop_distance_pct
+        )
+        return (
+            self.settings.nancy_high_conviction_enabled
+            and opportunity.high_conviction_candidate
+            and opportunity.score >= 97
+            and getattr(opportunity, "independent_confirmation_count", 0) >= 4
+            and not getattr(opportunity, "conflicting_signals", [])
+            and opportunity.trend_score >= 95
+            and opportunity.chart_score >= 85
+            and opportunity.catalyst_score >= 60
+            and opportunity.execution_score >= 90
+            and snapshot.score <= 24
+            and expected_reward >= self.settings.nancy_exceptional_trade_min_expected_reward_usd
+        )
+
     def _high_conviction_requirements_pass(
         self, opportunity: Opportunity, snapshot: RiskSnapshot
     ) -> bool:
         return (
             opportunity.score >= 97
-            and getattr(opportunity, "independent_confirmation_count", 4) >= 4
+            and getattr(opportunity, "independent_confirmation_count", 0) >= 4
             and not getattr(opportunity, "conflicting_signals", [])
             and opportunity.trend_score >= 95
             and opportunity.chart_score >= 85

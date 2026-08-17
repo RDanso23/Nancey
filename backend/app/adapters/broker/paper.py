@@ -34,6 +34,13 @@ class PaperBroker(BrokerAdapter):
         self.slippage_bps = slippage_bps
         self.stale_after_seconds = stale_after_seconds
         self.max_fill_participation = max_fill_participation
+        now = self.now_provider()
+        self._day_key = now.date()
+        self._week_key = (now.isocalendar().year, now.isocalendar().week)
+        self._month_key = (now.year, now.month)
+        self._day_start_equity = starting_equity
+        self._week_start_equity = starting_equity
+        self._month_start_equity = starting_equity
 
     def set_quote(self, quote: Quote) -> None:
         self.quotes[quote.symbol] = quote
@@ -92,16 +99,32 @@ class PaperBroker(BrokerAdapter):
         drawdown = max(0.0, self.peak_equity - equity)
         self.account.equity = round(equity, 2)
         self.account.buying_power = max(0, round(self.account.cash, 2))
+        self._roll_period_anchors(equity)
         self.account.realized_pnl = round(self.realized_pnl, 2)
         self.account.unrealized_pnl = round(unrealized, 2)
         self.account.open_pl = round(unrealized, 2)
-        self.account.day_pnl = round(self.realized_pnl + unrealized, 2)
-        self.account.week_pnl = self.account.day_pnl
-        self.account.month_pnl = self.account.day_pnl
+        self.account.day_pnl = round(equity - self._day_start_equity, 2)
+        self.account.week_pnl = round(equity - self._week_start_equity, 2)
+        self.account.month_pnl = round(equity - self._month_start_equity, 2)
         self.account.current_drawdown = round(drawdown, 2)
         self.account.max_drawdown = max(self.account.max_drawdown, round(drawdown, 2))
         self.account.updated_at = self.now_provider()
         return self.account
+
+    def _roll_period_anchors(self, equity: float) -> None:
+        now = self.now_provider()
+        day_key = now.date()
+        week_key = (now.isocalendar().year, now.isocalendar().week)
+        month_key = (now.year, now.month)
+        if day_key != self._day_key:
+            self._day_key = day_key
+            self._day_start_equity = equity
+        if week_key != self._week_key:
+            self._week_key = week_key
+            self._week_start_equity = equity
+        if month_key != self._month_key:
+            self._month_key = month_key
+            self._month_start_equity = equity
 
     async def get_positions(self) -> list[Position]:
         return list(self.positions.values())
