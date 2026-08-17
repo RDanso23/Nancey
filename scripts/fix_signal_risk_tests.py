@@ -28,15 +28,5 @@ if (
     raise RuntimeError("signal-risk test fixture correction failed")
 test_path.write_text(text)
 
-# Preserve the correct legacy blocker while fixing its original math: total portfolio
-# exposure, not the largest-position concentration, triggers this blocker.
-risk_path = root / "backend/app/domain/risk.py"
-risk_text = risk_path.read_text()
-anchor = '''        if concentration_breach:\n            score = max(score, 75)\n            blockers.append("Position concentration limit exceeded")\n        if open_risk_pct >= self.settings.nancy_max_open_risk_pct:\n'''
-replacement = '''        if concentration_breach:\n            score = max(score, 75)\n            blockers.append("Position concentration limit exceeded")\n        total_exposure_pct = total_exposure / equity if equity else 0.0\n        if total_exposure_pct >= self.settings.nancy_max_portfolio_exposure_pct:\n            score = max(score, 75)\n            blockers.append("Maximum portfolio exposure reached")\n        if open_risk_pct >= self.settings.nancy_max_open_risk_pct:\n'''
-if anchor not in risk_text:
-    raise RuntimeError("post-patch risk blocker anchor missing")
-risk_path.write_text(risk_text.replace(anchor, replacement, 1))
-
 Path(__file__).unlink()
-print("signal-risk compatibility corrections applied")
+print("signal-risk test fixtures corrected")
