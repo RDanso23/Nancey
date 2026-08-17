@@ -34,6 +34,10 @@ class AlpacaBasicProvider(MarketDataProvider):
     def _feed(self) -> str:
         return "iex"
 
+    @property
+    def provenance_source(self) -> str:
+        return "market_data:explicit_demo" if self._demo_enabled else f"market_data:alpaca_{self._feed}"
+
     def _headers(self, *, required: bool = False) -> dict[str, str] | None:
         if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
             if required:
@@ -246,13 +250,18 @@ class AlpacaFullMarketProvider(AlpacaBasicProvider):
         return "sip"
 
     async def capability(self) -> DataCapability:
+        configured = self.settings.is_paper_configured
         return DataCapability(
             mode=MarketDataMode.FULL_MARKET,
-            full_consolidated_equities=True,
-            real_time_options=True,
-            full_market_scanner=True,
-            status_label="Configured" if self.settings.is_paper_configured else "Inactive",
-            message="Full-market SIP mode selected. Entitlements must pass before use.",
+            full_consolidated_equities=configured,
+            real_time_options=False,
+            full_market_scanner=configured,
+            status_label="Configured" if configured else "Inactive",
+            message=(
+                "Full-market SIP equities selected. Options remain unavailable until actual option-contract support is connected."
+                if configured
+                else "Full-market SIP mode requires Alpaca paper credentials."
+            ),
         )
 
     async def list_tradable_symbols(self) -> list[str]:
@@ -290,7 +299,7 @@ class AlpacaFullMarketProvider(AlpacaBasicProvider):
             return DataCapability(
                 mode=MarketDataMode.FULL_MARKET,
                 status_label="Inactive",
-                message="Alpaca credentials are required before entitlement testing.",
+                message="Alpaca credentials are required before SIP entitlement testing.",
             )
         try:
             async with httpx.AsyncClient(
@@ -302,17 +311,18 @@ class AlpacaFullMarketProvider(AlpacaBasicProvider):
                     params={"feed": "sip"},
                     headers=headers,
                 )
-                options = await client.get(
-                    "/v1beta1/options/snapshots/SPY",
-                    headers=headers,
-                )
+            equities_ok = equities.status_code < 400
             return DataCapability(
                 mode=MarketDataMode.FULL_MARKET,
-                full_consolidated_equities=equities.status_code < 400,
-                real_time_options=options.status_code < 400,
-                full_market_scanner=equities.status_code < 400,
-                status_label="Active" if equities.status_code < 400 else "Inactive",
-                message="Full-market entitlement test completed.",
+                full_consolidated_equities=equities_ok,
+                real_time_options=False,
+                full_market_scanner=equities_ok,
+                status_label="Active" if equities_ok else "Inactive",
+                message=(
+                    "SIP equities entitlement verified. Options are intentionally unavailable until contract-level support is connected."
+                    if equities_ok
+                    else f"SIP equities entitlement failed with HTTP {equities.status_code}."
+                ),
             )
         except httpx.HTTPError as exc:
             return DataCapability(
