@@ -15,6 +15,7 @@ from app.domain.schemas import (
     Position,
     Quote,
 )
+from app.services.paper_session import UNSUPPORTED_PAPER_DIRECTIONS
 
 
 def strong_opportunity(*, score: int = 99) -> CompositeOpportunity:
@@ -107,6 +108,35 @@ async def test_paper_broker_tracks_day_week_month_from_separate_baselines():
     assert account.day_pnl == 0
     assert account.week_pnl == 0
     assert account.month_pnl == 100
+
+
+@pytest.mark.asyncio
+async def test_broker_snapshot_restore_preserves_cash_and_does_not_double_count_positions():
+    broker = PaperBroker(starting_equity=2000)
+    broker.account.cash = 1400
+    broker.positions["AAPL"] = Position(
+        symbol="AAPL",
+        qty=6,
+        avg_entry_price=100,
+        market_price=100,
+    )
+    snapshot = broker.snapshot_state()
+
+    restored = PaperBroker(starting_equity=2000)
+    restored.restore_state(snapshot)
+    account = await restored.get_account()
+
+    assert account.cash == 1400
+    assert account.equity == 2000
+    assert restored.positions["AAPL"].qty == 6
+
+
+def test_unsupported_paper_directions_include_options_and_short_stock():
+    assert SignalDirection.SHORT in UNSUPPORTED_PAPER_DIRECTIONS
+    assert SignalDirection.LONG_CALL in UNSUPPORTED_PAPER_DIRECTIONS
+    assert SignalDirection.LONG_PUT in UNSUPPORTED_PAPER_DIRECTIONS
+    assert SignalDirection.DEBIT_CALL_SPREAD in UNSUPPORTED_PAPER_DIRECTIONS
+    assert SignalDirection.DEBIT_PUT_SPREAD in UNSUPPORTED_PAPER_DIRECTIONS
 
 
 def test_risk_concentration_uses_largest_position_and_sector_uses_dollars():
