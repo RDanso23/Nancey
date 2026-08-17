@@ -19,6 +19,19 @@ def test_mutation_auth_is_fail_closed_outside_development():
     assert protected_development.mutation_auth_required is True
 
 
+def test_blank_secret_wrappers_do_not_count_as_configured():
+    settings = Settings(
+        nancy_api_mutation_token=SecretStr(""),
+        alpaca_paper_api_key=SecretStr("  "),
+        alpaca_paper_secret_key=SecretStr(""),
+        openai_api_key=SecretStr(""),
+    )
+
+    assert settings.mutation_token_configured is False
+    assert settings.is_paper_configured is False
+    assert settings.is_openai_configured is False
+
+
 @pytest.mark.asyncio
 async def test_full_market_capability_does_not_claim_options_support():
     provider = AlpacaFullMarketProvider(
