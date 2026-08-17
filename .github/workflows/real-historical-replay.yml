@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  jan-aug-real-replay:
+  profit-quality-matrix:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -36,50 +36,12 @@ jobs:
         run: |
           if [[ -n "$ALPACA_PAPER_API_KEY" && -n "$ALPACA_PAPER_SECRET_KEY" ]]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "Alpaca credentials are configured; real historical replay will run."
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "REAL_REPLAY_SKIPPED=GitHub secrets ALPACA_PAPER_API_KEY / ALPACA_PAPER_SECRET_KEY are not configured."
+            echo "REAL_REPLAY_SKIPPED=Alpaca paper credentials are not configured."
           fi
 
-      - name: Initialize replay database
-        if: steps.credentials.outputs.available == 'true'
-        run: |
-          rm -f nancy.db
-          python - <<'PY'
-          import asyncio
-          from app.persistence.database import engine
-          from app.persistence.models import Base
-
-          async def main():
-              async with engine.begin() as connection:
-                  await connection.run_sync(Base.metadata.create_all)
-
-          asyncio.run(main())
-          PY
-
-      - name: Verify real Alpaca bar access
-        if: steps.credentials.outputs.available == 'true'
-        run: |
-          python - <<'PY'
-          import asyncio
-          from datetime import date
-
-          from app.adapters.market_data.replay import HistoricalReplayProvider
-          from app.config import Settings
-
-          async def main():
-              provider = HistoricalReplayProvider(Settings(), date(2026, 1, 2))
-              await provider.initialize()
-              bars = await provider.get_bars("SPY", limit=5)
-              if not bars:
-                  raise RuntimeError("No real SPY bars returned by Alpaca")
-              print(f"REAL_BAR_CHECK=source:{provider.historical_data_source},bars:{len(bars)},last:{bars[-1].timestamp.isoformat()}")
-
-          asyncio.run(main())
-          PY
-
-      - name: Run January-August real historical research replay
+      - name: Benchmark corrected quality presets on two independent weeks
         if: steps.credentials.outputs.available == 'true'
         run: |
           python - <<'PY'
@@ -90,51 +52,123 @@ jobs:
           from app.config import Settings
           from app.domain.schemas import ValidationRunRequest
           from app.domain.validation import BlindValidationEngine
+          from app.persistence.database import engine
           from app.persistence.journal import JournalRepository
+          from app.persistence.models import Base
 
-          async def main():
-              settings = Settings(nancy_paper_slippage_bps=8)
+          PERIODS = [
+              ("aug03_07", date(2026, 8, 3), date(2026, 8, 7)),
+              ("aug10_14", date(2026, 8, 10), date(2026, 8, 14)),
+          ]
+          PRESETS = [
+              ("current_baseline", dict(nancy_profit_objective_enabled=False)),
+              ("strict", dict(
+                  nancy_profit_objective_enabled=True,
+                  nancy_turbo_min_entry_score=82,
+                  nancy_profit_quality_min_confirmations=2,
+                  nancy_profit_quality_min_execution_score=72,
+                  nancy_profit_quality_max_risk_meter=45,
+                  nancy_profit_quality_min_signal_consensus=0.67,
+              )),
+              ("balanced", dict(
+                  nancy_profit_objective_enabled=True,
+                  nancy_turbo_min_entry_score=78,
+                  nancy_profit_quality_min_confirmations=2,
+                  nancy_profit_quality_min_execution_score=68,
+                  nancy_profit_quality_max_risk_meter=50,
+                  nancy_profit_quality_min_signal_consensus=0.65,
+              )),
+              ("wide_quality", dict(
+                  nancy_profit_objective_enabled=True,
+                  nancy_turbo_min_entry_score=76,
+                  nancy_profit_quality_min_confirmations=2,
+                  nancy_profit_quality_min_execution_score=66,
+                  nancy_profit_quality_max_risk_meter=55,
+                  nancy_profit_quality_min_signal_consensus=0.60,
+              )),
+          ]
+
+          async def reset_db():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.drop_all)
+                  await connection.run_sync(Base.metadata.create_all)
+
+          async def run_one(preset, overrides, period, start, end):
+              await reset_db()
+              settings = Settings(nancy_paper_slippage_bps=8, **overrides)
               result = await BlindValidationEngine(settings, JournalRepository()).run_blind_historical(
                   ValidationRunRequest(
-                      start_date=date(2026, 1, 2),
-                      end_date=date(2026, 8, 14),
+                      start_date=start,
+                      end_date=end,
                       starting_balance=2000,
                       official=False,
                       tick_minutes=15,
-                      label="Jan-Aug real Alpaca historical research replay",
+                      label=f"{preset} {period} corrected quality benchmark",
                   )
               )
-              metrics = result.metrics
+              m = result.metrics
               payload = {
-                  "status": result.status.value,
-                  "start_date": result.start_date.isoformat(),
-                  "end_date": result.end_date.isoformat(),
-                  "sessions": len(result.daily_results),
-                  "starting_balance": metrics.starting_balance,
-                  "ending_balance": metrics.ending_balance,
-                  "net_pnl": metrics.net_pnl,
-                  "return_pct": metrics.return_pct,
-                  "total_trades": metrics.total_trades,
-                  "winning_trades": metrics.winning_trades,
-                  "losing_trades": metrics.losing_trades,
-                  "win_rate": metrics.win_rate,
-                  "expectancy_per_trade": metrics.expectancy_per_trade,
-                  "profit_factor": metrics.profit_factor,
-                  "maximum_drawdown": metrics.maximum_drawdown,
-                  "maximum_drawdown_pct": metrics.maximum_drawdown_pct,
-                  "rejected_opportunities": metrics.rejected_opportunities,
-                  "high_conviction": metrics.high_conviction_performance,
-                  "normal_turbo": metrics.normal_turbo_performance,
-                  "strategy_pnl": metrics.performance_by_strategy,
-                  "regime_pnl": metrics.performance_by_market_regime,
-                  "metrics_reconciled": result.data_quality.metrics_reconciled,
-                  "reconciliation_error": result.data_quality.reconciliation_error,
+                  "preset": preset,
+                  "period": period,
+                  "net_pnl": m.net_pnl,
+                  "ending_balance": m.ending_balance,
+                  "total_trades": m.total_trades,
+                  "winning_trades": m.winning_trades,
+                  "losing_trades": m.losing_trades,
+                  "win_rate": m.win_rate,
+                  "expectancy_per_trade": m.expectancy_per_trade,
+                  "profit_factor": m.profit_factor,
+                  "maximum_drawdown": m.maximum_drawdown,
+                  "maximum_drawdown_pct": m.maximum_drawdown_pct,
                   "real_historical_data": result.data_quality.real_historical_data,
-                  "data_quality_notes": result.data_quality.notes,
-                  "modeling_substitutions": result.data_quality.substitutions_modeling,
-                  "failure_reasons": result.failure_reasons,
+                  "metrics_reconciled": result.data_quality.metrics_reconciled,
               }
-              print("NANCY_REAL_HISTORICAL_REPLAY=" + json.dumps(payload, sort_keys=True))
+              print("NANCY_MATRIX_RESULT=" + json.dumps(payload, sort_keys=True))
+              return payload
+
+          async def main():
+              all_results = []
+              for preset, overrides in PRESETS:
+                  for period, start, end in PERIODS:
+                      all_results.append(await run_one(preset, overrides, period, start, end))
+
+              summaries = []
+              for preset, _ in PRESETS:
+                  rows = [row for row in all_results if row["preset"] == preset]
+                  trades = sum(row["total_trades"] for row in rows)
+                  wins = sum(row["winning_trades"] for row in rows)
+                  losses = sum(row["losing_trades"] for row in rows)
+                  net = round(sum(row["net_pnl"] for row in rows), 2)
+                  summary = {
+                      "preset": preset,
+                      "two_week_net_pnl": net,
+                      "total_trades": trades,
+                      "wins": wins,
+                      "losses": losses,
+                      "combined_win_rate": round(wins / trades, 4) if trades else 0,
+                      "combined_expectancy": round(net / trades, 2) if trades else 0,
+                      "worst_period_drawdown": max(row["maximum_drawdown"] for row in rows),
+                      "profitable_periods": sum(1 for row in rows if row["net_pnl"] > 0),
+                  }
+                  summaries.append(summary)
+                  print("NANCY_MATRIX_SUMMARY=" + json.dumps(summary, sort_keys=True))
+
+              viable = [
+                  item for item in summaries
+                  if item["combined_expectancy"] > 0 and item["profitable_periods"] >= 1
+              ]
+              pool = viable or summaries
+              best = sorted(
+                  pool,
+                  key=lambda item: (
+                      item["profitable_periods"],
+                      item["combined_expectancy"],
+                      item["two_week_net_pnl"],
+                      -item["worst_period_drawdown"],
+                  ),
+                  reverse=True,
+              )[0]
+              print("NANCY_MATRIX_BEST=" + json.dumps(best, sort_keys=True))
 
           asyncio.run(main())
           PY
