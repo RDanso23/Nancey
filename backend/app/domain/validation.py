@@ -664,10 +664,15 @@ class BlindValidationEngine:
     async def run_walk_forward(
         self, request: WalkForwardValidationRequest
     ) -> WalkForwardValidationResult:
+        walk_forward_provider = (
+            f"alpaca_{self.settings.nancy_replay_alpaca_feed}_real_1min_bars_modeled_quotes"
+            if self.settings.nancy_replay_historical_source == "alpaca"
+            else "walk_forward_basic_demo_historical"
+        )
         config = self.config_freezer.freeze(
             starting_balance=request.starting_balance,
             deterministic_seed=request.deterministic_seed,
-            data_provider="walk_forward_basic_demo_historical",
+            data_provider=walk_forward_provider,
         )
         await self.repository.save_validation_config(config)
         windows: list[WalkForwardWindowResult] = []

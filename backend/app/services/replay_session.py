@@ -683,6 +683,16 @@ class ReplayPracticeTrader:
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=qty, order_type=OrderType.MARKET)
         )
+        if order.status not in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED} or order.filled_qty <= 0:
+            managed.last_action = "partial_profit_rejected"
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="partial_profit_rejected",
+                reason=order.rejection_reason or "Replay partial-profit order did not fill",
+                order=order,
+                timestamp=self.status.simulated_clock or utc_now(),
+            )
         realized = ((order.filled_avg_price or managed.current_price) - managed.entry_price) * order.filled_qty
         managed.qty = max(0, managed.qty - order.filled_qty)
         managed.partial_profit_taken = True

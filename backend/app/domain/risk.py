@@ -30,15 +30,13 @@ class RiskManager:
     ) -> RiskSnapshot:
         blockers = list(system_blockers or [])
         equity = max(account.equity, 1)
-        day_start = max(equity - account.day_pnl, 1)
-        week_start = max(equity - account.week_pnl, 1)
-        month_start = max(equity - account.month_pnl, 1)
-        daily_loss_remaining = (day_start * self.settings.nancy_daily_hard_loss_pct) + account.day_pnl
+        risk_equity = equity
+        daily_loss_remaining = (risk_equity * self.settings.nancy_daily_hard_loss_pct) + account.day_pnl
         weekly_drawdown_remaining = (
-            week_start * self.settings.nancy_weekly_hard_drawdown_pct
+            risk_equity * self.settings.nancy_weekly_hard_drawdown_pct
         ) + account.week_pnl
         monthly_drawdown_remaining = (
-            month_start * self.settings.nancy_monthly_hard_drawdown_pct
+            risk_equity * self.settings.nancy_monthly_hard_drawdown_pct
         ) + account.month_pnl
 
         values = [abs(position.qty * position.market_price) for position in positions]
@@ -69,7 +67,7 @@ class RiskManager:
             score += min(
                 int(
                     abs(account.day_pnl)
-                    / day_start
+                    / risk_equity
                     / self.settings.nancy_daily_hard_loss_pct
                     * 30
                 ),
@@ -82,7 +80,7 @@ class RiskManager:
         elif drawdown_mode == DrawdownMode.EMERGENCY_HALT:
             score = 95
             blockers.append("Drawdown emergency halt active")
-        if account.day_pnl / day_start >= self.settings.nancy_profit_protection_start_pct:
+        if account.day_pnl / risk_equity >= self.settings.nancy_profit_protection_start_pct:
             score += 10
         if trades_today >= self.settings.nancy_max_trades_per_day:
             score += 10
@@ -103,7 +101,7 @@ class RiskManager:
 
         score = min(max(score, 0), 100)
         correlation_note = "No material concentration detected"
-        if sector_concentration >= 0.5:
+        if sector_concentration >= 0.45:
             correlation_note = "A material share of equity is concentrated in one sector; treat as correlated exposure"
 
         return RiskSnapshot(
@@ -119,13 +117,10 @@ class RiskManager:
 
     def drawdown_mode(self, account: AccountSnapshot) -> DrawdownMode:
         equity = max(account.equity, 1)
-        day_start = max(equity - account.day_pnl, 1)
-        week_start = max(equity - account.week_pnl, 1)
-        month_start = max(equity - account.month_pnl, 1)
         current_drawdown_pct = account.current_drawdown / equity if account.current_drawdown else 0.0
-        daily_loss_pct = abs(min(account.day_pnl, 0)) / day_start
-        weekly_loss_pct = abs(min(account.week_pnl, 0)) / week_start
-        monthly_loss_pct = abs(min(account.month_pnl, 0)) / month_start
+        daily_loss_pct = abs(min(account.day_pnl, 0)) / equity
+        weekly_loss_pct = abs(min(account.week_pnl, 0)) / equity
+        monthly_loss_pct = abs(min(account.month_pnl, 0)) / equity
         if (
             daily_loss_pct >= self.settings.nancy_daily_hard_loss_pct
             or weekly_loss_pct >= self.settings.nancy_weekly_hard_drawdown_pct
@@ -243,6 +238,7 @@ class RiskManager:
                     expected_reward,
                 )
                 if exceptional_reasons:
+                    reasons.append("Maximum trades/day reached")
                     reasons.extend(exceptional_reasons)
                 else:
                     approval_reasons.append(
@@ -288,7 +284,7 @@ class RiskManager:
         ]
         if self.drawdown_mode(account) == DrawdownMode.EMERGENCY_HALT:
             reasons.append("Emergency drawdown halt prevents pyramiding")
-        if snapshot.score >= 70:
+        if snapshot.score >= 70 and reasons:
             reasons.append("Risk Meter too high for pyramiding")
         target = next((position for position in positions if position.symbol == symbol), None)
         if target is None:

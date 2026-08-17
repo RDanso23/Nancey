@@ -518,6 +518,15 @@ class AutonomousPaperTrader:
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=qty, order_type=OrderType.MARKET)
         )
+        if order.status not in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED} or order.filled_qty <= 0:
+            managed.last_action = "partial_profit_rejected"
+            await self.repository.upsert_position(managed, self.status.session_id)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="partial_profit_rejected",
+                reason=order.rejection_reason or "Partial-profit order did not fill",
+                order=order,
+            )
         managed.qty = max(0, managed.qty - order.filled_qty)
         managed.partial_profit_taken = True
         managed.stop_price = max(managed.stop_price, managed.entry_price)
