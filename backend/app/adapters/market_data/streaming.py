@@ -122,18 +122,22 @@ class AlpacaLiveEventHub:
         return batches
 
     async def wait_for_spikes(self, timeout_seconds: float) -> list[SpikeBatch]:
-        """Wake on a new spike batch, or return after the normal scan interval."""
+        """Wake on a spike burst after coalescing near-simultaneous WebSocket frames."""
         if not self.enabled:
             await asyncio.sleep(max(0.0, timeout_seconds))
             return []
-        if self._pending_spikes:
-            return self.drain_spike_batches()
-        try:
-            await asyncio.wait_for(
-                self._spike_signal.wait(), timeout=max(0.01, timeout_seconds)
-            )
-        except TimeoutError:
-            return []
+        if not self._pending_spikes:
+            try:
+                await asyncio.wait_for(
+                    self._spike_signal.wait(), timeout=max(0.01, timeout_seconds)
+                )
+            except TimeoutError:
+                return []
+        coalesce_seconds = max(
+            0.0, self.settings.nancy_simultaneous_event_window_ms / 1000.0
+        )
+        if coalesce_seconds:
+            await asyncio.sleep(coalesce_seconds)
         return self.drain_spike_batches()
 
     def ingest_messages(self, messages: list[dict]) -> None:
