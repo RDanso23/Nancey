@@ -1,0 +1,15 @@
+{
+  "data_integrity_pass": false,
+  "generated_at": "2026-08-17T14:14:47.690851+00:00",
+  "pipeline_pass": false,
+  "stage_outcomes": {
+    "database": "success",
+    "install": "success",
+    "lint": "success",
+    "replay": "skipped",
+    "sip": "success",
+    "tests": "failure"
+  },
+  "strategy_positive": false,
+  "validated_commit": "f0ee1bf5d77a0d02b185d7cd3a1f4df35bc0600f"
+}
