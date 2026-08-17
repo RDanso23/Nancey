@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
 from app.domain.chart import ChartIntelligenceEngine
@@ -8,6 +10,7 @@ from app.domain.enums import InformationStatus
 from app.domain.provenance import InformationProvenanceEngine
 from app.domain.schemas import (
     AccountSnapshot,
+    Bar,
     CompositeOpportunity,
     InformationProvenance,
     Opportunity,
@@ -26,14 +29,121 @@ CATALYST_STRATEGIES = {
     "catalyst-momentum",
     "news-momentum",
 }
+BENCHMARK_SYMBOLS = ("SPY", "QQQ")
 
 
 class AlphaMarketScanner(MarketScanner):
-    """MarketScanner with EV gating, setup learning, and verified catalyst enrichment."""
+    """MarketScanner with EV gating, true relative strength, learning and catalysts."""
 
     def __init__(self, *args, alpha: AlphaIntelligenceBrain, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.alpha = alpha
+        self._benchmark_context: dict[str, float | bool] = {
+            "available": False,
+            "return_5m": 0.0,
+            "return_15m": 0.0,
+            "spy_15m": 0.0,
+            "qqq_15m": 0.0,
+        }
+
+    async def scan_raw(
+        self,
+        account: AccountSnapshot,
+        positions: list[Position],
+        risk_meter: int,
+        limit: int = 30,
+    ) -> tuple[list[Opportunity], int]:
+        await self._prepare_benchmark_context()
+        return await super().scan_raw(account, positions, risk_meter, limit)
+
+    async def _prepare_benchmark_context(self) -> None:
+        """Snapshot only benchmark bars visible at the current market/replay timestamp."""
+        try:
+            bars_by_symbol = {
+                symbol: await self.market_data.get_bars(symbol, limit=30)
+                for symbol in BENCHMARK_SYMBOLS
+            }
+            if any(len(bars_by_symbol[symbol]) < 16 for symbol in BENCHMARK_SYMBOLS):
+                raise ValueError("insufficient benchmark history")
+            spy_5 = self._bar_return(bars_by_symbol["SPY"], 5)
+            spy_15 = self._bar_return(bars_by_symbol["SPY"], 15)
+            qqq_5 = self._bar_return(bars_by_symbol["QQQ"], 5)
+            qqq_15 = self._bar_return(bars_by_symbol["QQQ"], 15)
+            self._benchmark_context = {
+                "available": True,
+                "return_5m": (spy_5 + qqq_5) / 2,
+                "return_15m": (spy_15 + qqq_15) / 2,
+                "spy_15m": spy_15,
+                "qqq_15m": qqq_15,
+            }
+        except Exception:  # noqa: BLE001 - relative-strength confirmation fails closed
+            self._benchmark_context = {
+                "available": False,
+                "return_5m": 0.0,
+                "return_15m": 0.0,
+                "spy_15m": 0.0,
+                "qqq_15m": 0.0,
+            }
+
+    @staticmethod
+    def _bar_return(bars: list[Bar], periods: int) -> float:
+        if len(bars) <= periods or bars[-periods - 1].close <= 0:
+            return 0.0
+        return bars[-1].close / bars[-periods - 1].close - 1
+
+    def _true_relative_strength(
+        self,
+        bars: list[Bar],
+    ) -> dict[str, float | bool]:
+        available = bool(self._benchmark_context.get("available")) and len(bars) >= 16
+        if not available:
+            return {
+                "available": False,
+                "stock_5m": 0.0,
+                "stock_15m": 0.0,
+                "benchmark_5m": 0.0,
+                "benchmark_15m": 0.0,
+                "relative_5m": 0.0,
+                "relative_15m": 0.0,
+                "passes": False,
+            }
+        stock_5 = self._bar_return(bars, 5)
+        stock_15 = self._bar_return(bars, 15)
+        benchmark_5 = float(self._benchmark_context["return_5m"])
+        benchmark_15 = float(self._benchmark_context["return_15m"])
+        relative_5 = stock_5 - benchmark_5
+        relative_15 = stock_15 - benchmark_15
+        min_5 = float(getattr(self.settings, "nancy_alpha_relative_strength_min_5m", 0.0))
+        min_15 = float(
+            getattr(self.settings, "nancy_alpha_relative_strength_min_15m", 0.001)
+        )
+        return {
+            "available": True,
+            "stock_5m": stock_5,
+            "stock_15m": stock_15,
+            "benchmark_5m": benchmark_5,
+            "benchmark_15m": benchmark_15,
+            "relative_5m": relative_5,
+            "relative_15m": relative_15,
+            "passes": relative_5 >= min_5 and relative_15 >= min_15,
+        }
+
+    def _strategy_is_suppressed(self, strategy: str) -> bool:
+        """Two-stage past-only circuit breaker for demonstrably negative strategies."""
+        stats = self.alpha.strategy_stats.get(strategy)
+        if not stats:
+            return False
+        catastrophic = (
+            stats.sample_size >= 8
+            and stats.expectancy_r <= -0.12
+            and stats.profit_factor < 0.35
+        )
+        persistent = (
+            stats.sample_size >= 12
+            and stats.expectancy_r <= -0.06
+            and stats.profit_factor < 0.75
+        )
+        return catastrophic or persistent
 
     def _profit_quality_pass(self, opportunity: CompositeOpportunity) -> bool:
         if not super()._profit_quality_pass(opportunity):
@@ -85,16 +195,7 @@ class AlphaMarketScanner(MarketScanner):
                 ]
                 opportunity.expected_slippage = assessment.transaction_cost_r
 
-        # Past-only strategy circuit breaker. It needs a meaningful sample and weak
-        # expectancy plus weak profit factor; one bad trade cannot disable a strategy.
-        strategy_stats = self.alpha.strategy_stats.get(opportunity.strategy)
-        strategy_suppressed = bool(
-            strategy_stats
-            and strategy_stats.sample_size >= 20
-            and strategy_stats.expectancy_r < -0.05
-            and strategy_stats.profit_factor < 0.90
-        )
-
+        strategy_suppressed = self._strategy_is_suppressed(opportunity.strategy)
         feature = self.alpha.features.get(opportunity.symbol, {})
         catalyst = self.alpha.catalyst_context(
             opportunity.symbol,
@@ -106,17 +207,13 @@ class AlphaMarketScanner(MarketScanner):
         has_verified_catalyst = catalyst["aligned_score"] >= 55
 
         # Momentum needs an observable market structure or a real catalyst. Trend and
-        # relative strength alone are context, not an entry trigger; this avoids buying
-        # stretched/noisy continuation just because several correlated signals agree.
+        # relative strength alone are context, not an entry trigger.
         unstructured_momentum = (
             "momentum" in tokens
             and not has_structure
             and not has_verified_catalyst
         )
 
-        # Intraday low-energy guard uses only bars visible at decision time. It applies
-        # to unstructured momentum/trend combinations, not VWAP/breakout or real catalyst
-        # setups, so Nancy avoids manufacturing momentum from quiet tape.
         low_energy = (
             float(feature.get("atr_pct") or 0.0) <= 0.0025
             and float(feature.get("volume_accel") or 1.0) < 1.10
@@ -133,7 +230,7 @@ class AlphaMarketScanner(MarketScanner):
             and not low_energy_block
         )
         if strategy_suppressed:
-            assessment.reason = "learned negative strategy combination"
+            assessment.reason = "past-only circuit breaker suppressed negative strategy"
         elif unstructured_momentum:
             assessment.reason = (
                 "momentum requires VWAP, breakout structure, or verified public catalyst"
@@ -154,6 +251,7 @@ class AlphaMarketScanner(MarketScanner):
         symbol: str,
     ) -> list[CompositeOpportunity]:
         del account, positions
+        await self._prepare_benchmark_context()
         raw = await self._analyze_symbol(symbol, risk_meter)
         composites, _ = self.composite_engine.aggregate(raw)
         qualified = [item for item in composites if self._profit_quality_pass(item)]
@@ -181,6 +279,15 @@ class AlphaMarketScanner(MarketScanner):
         trend = self.trend_engine.score(symbol, bars_by_timeframe)
         chart = self.chart_engine.analyze(symbol, bars)
         self.alpha.observe_market(symbol, quote, bars, trend, chart)
+        true_rs = self._true_relative_strength(bars)
+        self.alpha.features[symbol].update(
+            {
+                "benchmark_return_5m": float(true_rs["benchmark_5m"]),
+                "benchmark_return_15m": float(true_rs["benchmark_15m"]),
+                "relative_strength_5m": float(true_rs["relative_5m"]),
+                "relative_strength_15m": float(true_rs["relative_15m"]),
+            }
+        )
         context = StrategyContext(quote=quote, bars=bars, trend=trend, chart=chart)
         signals = self.strategies.generate_signals(context)
 
@@ -194,10 +301,14 @@ class AlphaMarketScanner(MarketScanner):
             signal.metadata["catalyst_adverse"] = (
                 catalyst["adverse_score"] >= catalyst_threshold
             )
+            signal.metadata["benchmark_context"] = dict(self._benchmark_context)
+            signal.metadata["true_relative_strength"] = dict(true_rs)
             aligned = catalyst["aligned_score"] >= catalyst_threshold
             if signal.strategy in CATALYST_STRATEGIES and not aligned:
-                # A strategy named earnings/news/catalyst must have a real, timestamped,
-                # verified public catalyst. Trend+volume alone is not a catalyst.
+                continue
+            if signal.strategy == "relative-strength" and not bool(true_rs["passes"]):
+                # A strategy called relative-strength must beat the actual SPY/QQQ
+                # benchmark at the decision timestamp. No benchmark means no signal.
                 continue
             if aligned:
                 signal.metadata["catalyst_verified"] = True
@@ -206,7 +317,7 @@ class AlphaMarketScanner(MarketScanner):
             verified_signals.append(signal)
 
         provenance = InformationProvenance(
-            source="market_data:alpaca_or_demo+public_catalyst_brain",
+            source="market_data:alpaca_or_demo+public_catalyst_brain+spy_qqq_benchmark",
             public_status=InformationStatus.PUBLIC,
             verification_status="verified_public_market_data",
             reliability=0.70,
