@@ -220,7 +220,7 @@ class RealtimeEventBrain:
             ask = float(message.get("ap") or 0)
             if bid <= 0 or ask <= 0:
                 return
-            previous = self.market_data._realtime_quotes.get(symbol)  # noqa: SLF001
+            previous = self.market_data.realtime_quote_snapshot(symbol)
             quote = Quote(
                 symbol=symbol,
                 bid=bid,
@@ -253,7 +253,7 @@ class RealtimeEventBrain:
                 close=float(message.get("c") or 0),
                 volume=int(message.get("v") or 0),
             )
-            previous_bars = list(self.market_data._realtime_bars.get(symbol, ()))  # noqa: SLF001
+            previous_bars = self.market_data.realtime_bars_snapshot(symbol)
             baseline = (
                 sum(item.volume for item in previous_bars[-20:]) / len(previous_bars[-20:])
                 if previous_bars[-20:]
@@ -291,7 +291,6 @@ class RealtimeEventBrain:
             self.queue.put_nowait(event)
             self.triggers_emitted += 1
         except asyncio.QueueFull:
-            # Keep the newest market state. The normal timed cycle is still a fail-safe fallback.
             try:
                 self.queue.get_nowait()
                 self.queue.task_done()
@@ -318,7 +317,7 @@ class RealtimeEventBrain:
     def _parse_timestamp(value: Any) -> datetime:
         if not value:
             return datetime.now(tz=UTC)
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value))
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
