@@ -6,6 +6,7 @@ on:
       - agent/nancy-hardening-pass
     paths:
       - scripts/apply_parallel_execution_hardening.py
+      - scripts/parallel_hardening_trigger.txt
   workflow_dispatch:
 
 permissions:
