@@ -228,7 +228,6 @@ class RiskManager:
         ):
             reasons.append("Sector/correlation exposure limit exceeded")
 
-        exceptional_override = False
         expected_reward = self._risk_adjusted_expected_reward(
             opportunity,
             max_position_value,
@@ -246,7 +245,6 @@ class RiskManager:
                 if exceptional_reasons:
                     reasons.extend(exceptional_reasons)
                 else:
-                    exceptional_override = True
                     approval_reasons.append(
                         f"Exceptional trade override passed with risk-adjusted expected reward ${expected_reward:.2f}"
                     )
@@ -267,8 +265,6 @@ class RiskManager:
             approved=approved,
             max_position_value=round(max_position_value if approved else 0.0, 2),
             planned_risk=round(planned_risk if approved else 0.0, 2),
-            expected_reward=round(expected_reward, 2),
-            exceptional_trade_override=exceptional_override and approved,
             risk_snapshot=snapshot,
             reasons=reasons,
             approval_reasons=approval_reasons,
