@@ -25,7 +25,15 @@ class Settings(BaseSettings):
     nancy_live_trading_enabled: bool = False
     nancy_turbo_enabled: bool = True
     nancy_high_conviction_enabled: bool = True
-    nancy_max_trades_per_day: int = 4
+    nancy_parallel_scan_workers: int = 8
+    nancy_symbol_analysis_timeout_seconds: float = 6.0
+    nancy_normal_trades_per_day: int = 4
+    nancy_max_trades_per_day: int = 6
+    nancy_exceptional_trade_extension_enabled: bool = True
+    nancy_exceptional_min_expected_profit_usd: float = 500.0
+    nancy_exceptional_min_score: int = 98
+    nancy_exceptional_min_confirmations: int = 4
+    nancy_exceptional_max_risk_meter: int = 20
     nancy_max_simultaneous_positions: int = 3
     nancy_max_portfolio_exposure_pct: float = 0.90
     nancy_max_position_concentration_pct: float = 0.38
