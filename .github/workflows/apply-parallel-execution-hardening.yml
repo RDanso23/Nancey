@@ -1,9 +1,6 @@
 name: Apply Parallel Execution Hardening
 
 on:
-  push:
-    branches:
-      - agent/nancy-hardening-pass
   workflow_dispatch:
 
 permissions:
@@ -11,7 +8,6 @@ permissions:
 
 jobs:
   apply-and-validate:
-    if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout hardening branch
