@@ -85,6 +85,21 @@ async def test_event_and_scheduled_ticks_share_one_serialized_gate():
     await brain.stop()
 
 
+def _evidence(score: float):
+    return SimpleNamespace(score=score)
+
+
+def _candidate(*, score: int, conflicts: list[float]):
+    return SimpleNamespace(
+        score=score,
+        independent_confirmation_count=3,
+        execution_score=88,
+        risk_meter=20,
+        confirming_signals=[_evidence(90), _evidence(88), _evidence(82)],
+        conflicting_signals=[_evidence(value) for value in conflicts],
+    )
+
+
 def test_profit_objective_filters_weak_turbo_setups_without_forcing_trades():
     settings = Settings(
         nancy_profit_objective_enabled=True,
@@ -92,31 +107,16 @@ def test_profit_objective_filters_weak_turbo_setups_without_forcing_trades():
         nancy_profit_quality_min_confirmations=2,
         nancy_profit_quality_min_execution_score=72,
         nancy_profit_quality_max_risk_meter=45,
+        nancy_profit_quality_min_signal_consensus=0.67,
     )
     scanner = build_default_scanner(AlpacaBasicProvider(settings), settings)
 
-    weak = SimpleNamespace(
-        score=79,
-        independent_confirmation_count=3,
-        execution_score=90,
-        risk_meter=10,
-        conflicting_signals=[],
-    )
-    strong = SimpleNamespace(
-        score=90,
-        independent_confirmation_count=3,
-        execution_score=88,
-        risk_meter=20,
-        conflicting_signals=[],
-    )
-    conflicted = SimpleNamespace(
-        score=95,
-        independent_confirmation_count=4,
-        execution_score=92,
-        risk_meter=15,
-        conflicting_signals=[object()],
-    )
+    weak = _candidate(score=79, conflicts=[])
+    strong = _candidate(score=90, conflicts=[])
+    limited_disagreement = _candidate(score=90, conflicts=[40])
+    split_signal = _candidate(score=95, conflicts=[70, 70])
 
     assert not scanner._profit_quality_pass(weak)
     assert scanner._profit_quality_pass(strong)
-    assert not scanner._profit_quality_pass(conflicted)
+    assert scanner._profit_quality_pass(limited_disagreement)
+    assert not scanner._profit_quality_pass(split_signal)
