@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Full Nancy">
+  <rect width="128" height="128" rx="28" fill="#111816"/>
+  <path d="M29 85V43h12l29 25V43h29v42H87L58 60v25H29Z" fill="#f6f7f4"/>
+  <path d="M30 96h68" stroke="#16a47c" stroke-width="8" stroke-linecap="round"/>
+</svg>

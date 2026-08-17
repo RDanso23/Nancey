@@ -1,0 +1,210 @@
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT REFERENCES users(id),
+  mode TEXT NOT NULL,
+  equity NUMERIC NOT NULL,
+  buying_power NUMERIC NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS broker_accounts (
+  id TEXT PRIMARY KEY,
+  broker TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  external_account_id TEXT,
+  permissions JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS market_data (
+  id BIGSERIAL PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  payload JSONB NOT NULL,
+  observed_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS options_data (
+  id BIGSERIAL PRIMARY KEY,
+  underlying TEXT NOT NULL,
+  contract_symbol TEXT NOT NULL,
+  payload JSONB NOT NULL,
+  observed_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS signals (
+  id BIGSERIAL PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  strategy TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  confidence INTEGER NOT NULL,
+  payload JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id TEXT PRIMARY KEY,
+  client_order_id TEXT UNIQUE NOT NULL,
+  symbol TEXT NOT NULL,
+  status TEXT NOT NULL,
+  payload JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS fills (
+  id TEXT PRIMARY KEY,
+  order_id TEXT REFERENCES orders(id),
+  symbol TEXT NOT NULL,
+  qty NUMERIC NOT NULL,
+  price NUMERIC NOT NULL,
+  filled_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS positions (
+  id TEXT PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  asset_class TEXT NOT NULL,
+  qty NUMERIC NOT NULL,
+  avg_entry_price NUMERIC NOT NULL,
+  payload JSONB DEFAULT '{}',
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS trades (
+  id TEXT PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  state TEXT NOT NULL,
+  strategy TEXT,
+  payload JSONB DEFAULT '{}',
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS strategies (
+  name TEXT PRIMARY KEY,
+  enabled BOOLEAN DEFAULT TRUE,
+  weight NUMERIC DEFAULT 1,
+  metrics JSONB DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS strategy_versions (
+  id TEXT PRIMARY KEY,
+  strategy_name TEXT REFERENCES strategies(name),
+  version TEXT NOT NULL,
+  payload JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS strategy_metrics (
+  id BIGSERIAL PRIMARY KEY,
+  strategy_name TEXT NOT NULL,
+  regime TEXT,
+  payload JSONB DEFAULT '{}',
+  measured_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS market_regimes (
+  id BIGSERIAL PRIMARY KEY,
+  label TEXT NOT NULL,
+  payload JSONB DEFAULT '{}',
+  observed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS trend_scores (
+  id BIGSERIAL PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  payload JSONB DEFAULT '{}',
+  observed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS chart_signals (
+  id BIGSERIAL PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  payload JSONB DEFAULT '{}',
+  observed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS opportunity_scores (
+  id BIGSERIAL PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  payload JSONB DEFAULT '{}',
+  observed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS risk_snapshots (
+  id BIGSERIAL PRIMARY KEY,
+  score INTEGER NOT NULL,
+  level TEXT NOT NULL,
+  payload JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS catalysts (
+  id BIGSERIAL PRIMARY KEY,
+  symbol TEXT,
+  source TEXT NOT NULL,
+  public_status TEXT NOT NULL,
+  payload JSONB DEFAULT '{}',
+  observed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS insider_events (
+  id BIGSERIAL PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  form_type TEXT NOT NULL,
+  public_status TEXT NOT NULL,
+  payload JSONB DEFAULT '{}',
+  observed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS ai_decisions (
+  id BIGSERIAL PRIMARY KEY,
+  decision_type TEXT NOT NULL,
+  bounded_action TEXT,
+  payload JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS system_events (
+  id BIGSERIAL PRIMARY KEY,
+  severity TEXT DEFAULT 'info',
+  message TEXT NOT NULL,
+  payload JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id BIGSERIAL PRIMARY KEY,
+  channel TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  payload JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS backtest_runs (
+  id TEXT PRIMARY KEY,
+  strategy TEXT NOT NULL,
+  payload JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS configuration (
+  key TEXT PRIMARY KEY,
+  value JSONB DEFAULT '{}',
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id BIGSERIAL PRIMARY KEY,
+  actor TEXT DEFAULT 'system',
+  action TEXT NOT NULL,
+  detail JSONB DEFAULT '{}',
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
