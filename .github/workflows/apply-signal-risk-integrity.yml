@@ -24,10 +24,20 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
       - name: Apply signal and risk integrity fixes
+        shell: bash
         run: |
-          python scripts/prepare_signal_risk_anchor.py
-          python scripts/apply_signal_risk_integrity.py
-          python scripts/fix_signal_risk_tests.py
+          for script in scripts/prepare_signal_risk_anchor.py scripts/apply_signal_risk_integrity.py scripts/fix_signal_risk_tests.py; do
+            set +e
+            python "$script" > /tmp/apply.txt 2>&1
+            code=$?
+            set -e
+            if [ "$code" -ne 0 ]; then
+              msg=$(tail -n 45 /tmp/apply.txt | sed ':a;N;$!ba;s/\n/%0A/g')
+              echo "::error title=Signal risk patch failed ($script)::$msg"
+              exit "$code"
+            fi
+            cat /tmp/apply.txt
+          done
       - name: Install backend
         working-directory: backend
         shell: bash
