@@ -1,3 +1,5 @@
+import asyncio
+
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
 from app.domain.bar_utils import resample_bars
@@ -52,6 +54,13 @@ DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER = {
 
 
 class MarketScanner:
+    """Concurrent market-perception layer.
+
+    Symbol research is intentionally parallel because quote/bar/network work is I/O bound and
+    independent by symbol. Portfolio allocation remains outside this class so multiple symbol
+    workers can never reserve the same buying power or risk budget independently.
+    """
+
     def __init__(
         self,
         market_data: MarketDataProvider,
@@ -61,6 +70,8 @@ class MarketScanner:
         scorer: OpportunityScorer,
         composite_engine: CompositeOpportunityEngine,
         market_clock: MarketClock | None = None,
+        parallel_scan_concurrency: int = 12,
+        failure_ratio_halt: float = 0.50,
     ) -> None:
         self.market_data = market_data
         self.strategies = strategies
@@ -69,6 +80,8 @@ class MarketScanner:
         self.scorer = scorer
         self.composite_engine = composite_engine
         self.market_clock = market_clock
+        self.parallel_scan_concurrency = max(1, parallel_scan_concurrency)
+        self.failure_ratio_halt = max(0.10, min(1.0, failure_ratio_halt))
         self.latest_snapshot = ScannerSnapshot()
 
     async def scan(
@@ -117,24 +130,65 @@ class MarketScanner:
     ) -> tuple[list[Opportunity], int]:
         del account, positions
         symbols = (await self.market_data.list_tradable_symbols())[:limit]
+        if not symbols:
+            return [], 0
+
         benchmark_bars = await self.market_data.get_bars(
             "SPY", timeframe="1Min", limit=180
         )
         benchmark_frames = (
             _intraday_frames(benchmark_bars) if len(benchmark_bars) >= 3 else {}
         )
+        semaphore = asyncio.Semaphore(self.parallel_scan_concurrency)
+
+        tasks = [
+            asyncio.create_task(
+                self._scan_symbol(
+                    symbol,
+                    risk_meter=risk_meter,
+                    benchmark_frames=benchmark_frames,
+                    semaphore=semaphore,
+                )
+            )
+            for symbol in symbols
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        failures = [result for result in results if isinstance(result, BaseException)]
+        if failures and (len(failures) / len(symbols)) >= self.failure_ratio_halt:
+            first = failures[0]
+            raise RuntimeError(
+                "Parallel market scan failed closed because too many symbol workers failed "
+                f"({len(failures)}/{len(symbols)}); first error={first.__class__.__name__}"
+            ) from first
+
         opportunities: list[Opportunity] = []
-        symbols_scanned = 0
-        for symbol in symbols:
-            symbols_scanned += 1
+        for result in results:
+            if isinstance(result, BaseException):
+                continue
+            opportunities.extend(result)
+
+        return sorted(
+            opportunities, key=lambda item: item.score, reverse=True
+        ), len(symbols)
+
+    async def _scan_symbol(
+        self,
+        symbol: str,
+        *,
+        risk_meter: int,
+        benchmark_frames: dict,
+        semaphore: asyncio.Semaphore,
+    ) -> list[Opportunity]:
+        async with semaphore:
             quote = await self.market_data.get_quote(symbol)
             if quote.last <= 3 or quote.spread_pct > 0.03 or quote.volume < 100_000:
-                continue
+                return []
             bars = await self.market_data.get_bars(
                 symbol, timeframe="1Min", limit=180
             )
             if len(bars) < 3:
-                continue
+                return []
             _apply_real_minute_volume_context(quote, bars)
             bars_by_timeframe = _intraday_frames(bars)
             trend = self.trend_engine.score(
@@ -168,21 +222,18 @@ class MarketScanner:
                 verification_status="verified_public_market_data",
                 reliability=0.65,
             )
-            for signal in signals:
-                opportunities.append(
-                    self.scorer.score(
-                        signal,
-                        trend,
-                        chart,
-                        quote,
-                        provenance,
-                        risk_meter,
-                        bar_data_timestamp=bars[-1].timestamp if bars else quote.timestamp,
-                    )
+            return [
+                self.scorer.score(
+                    signal,
+                    trend,
+                    chart,
+                    quote,
+                    provenance,
+                    risk_meter,
+                    bar_data_timestamp=bars[-1].timestamp if bars else quote.timestamp,
                 )
-        return sorted(
-            opportunities, key=lambda item: item.score, reverse=True
-        ), symbols_scanned
+                for signal in signals
+            ]
 
 
 def build_default_scanner(
@@ -201,4 +252,6 @@ def build_default_scanner(
             family_caps=settings.signal_family_caps,
         ),
         market_clock=MarketClock(settings),
+        parallel_scan_concurrency=settings.nancy_parallel_scan_concurrency,
+        failure_ratio_halt=settings.nancy_parallel_scan_failure_ratio_halt,
     )
