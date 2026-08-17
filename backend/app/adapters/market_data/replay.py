@@ -19,7 +19,9 @@ class HistoricalReplayProvider(MarketDataProvider):
 
     Demo mode uses deterministic generated bars. Alpaca mode loads real 1-minute historical
     stock bars and fails closed if credentials/data are unavailable. Public methods expose only
-    data at or before `simulated_clock`, preventing look-ahead leakage.
+    data at or before `simulated_clock`, preventing look-ahead leakage. Scanner quotes can remain
+    bar-derived for throughput, while execution quotes use the last real historical NBBO at or
+    before the simulated clock.
     """
 
     def __init__(
@@ -36,16 +38,17 @@ class HistoricalReplayProvider(MarketDataProvider):
         self._transport = transport
         self._alpaca_initialized = False
         self._alpaca_load_lock = asyncio.Lock()
+        self._execution_quote_cache: dict[tuple[str, datetime], Quote] = {}
         self.options_data_available = False
 
         if settings.nancy_replay_historical_source == "alpaca":
             feed = settings.nancy_replay_alpaca_feed
-            self.historical_data_source = f"alpaca_{feed}_real_1min_bars_modeled_quotes"
+            self.historical_data_source = f"alpaca_{feed}_real_1min_bars_real_execution_nbbo"
             self.limitations = [
                 f"Real Alpaca {feed.upper()} 1-minute historical stock bars are used for price and volume.",
-                "Historical bid/ask quote tape is not loaded; bid/ask is conservatively modeled from the latest visible real bar.",
-                "Historical options contract data is unavailable; calls, puts, and spreads are marked unavailable instead of estimated from stock prices.",
-                "Historical news, SEC filing, and macro catalyst feeds are not connected yet, so verified Catalyst Score remains unavailable.",
+                "Scanner bid/ask is modeled from the latest visible real bar for throughput; actual replay entry/exit execution requires a real historical quote at or before the simulated clock.",
+                "Historical options bars may be used for research, but option execution remains unavailable without point-in-time historical option BBO.",
+                "Historical Alpaca news can be used only when its article timestamp is at or before the simulated clock; SEC/macro evidence is separately fail-closed.",
             ]
         else:
             self.historical_data_source = "basic_demo_historical"
@@ -81,10 +84,10 @@ class HistoricalReplayProvider(MarketDataProvider):
                 full_consolidated_equities=feed == "sip",
                 real_time_options=False,
                 full_market_scanner=False,
-                status_label="Real Historical Bars",
+                status_label="Real Historical Bars + Execution NBBO",
                 message=(
-                    f"Replay is using real Alpaca {feed.upper()} 1-minute historical stock bars. "
-                    "Historical bid/ask remains modeled and historical catalysts/options are unavailable."
+                    f"Replay uses real Alpaca {feed.upper()} 1-minute bars and requires real "
+                    "historical stock quotes for simulated executions."
                 ),
             )
         return DataCapability(
@@ -105,6 +108,7 @@ class HistoricalReplayProvider(MarketDataProvider):
         return DEFAULT_SYMBOLS
 
     async def get_quote(self, symbol: str) -> Quote:
+        """Fast scanner quote. Real replay executions must call get_execution_quote()."""
         await self.initialize()
         visible = self._visible_bars(symbol)
         if not visible:
@@ -146,6 +150,87 @@ class HistoricalReplayProvider(MarketDataProvider):
             avg_volume=500_000,
             timestamp=bar.timestamp,
         )
+
+    async def get_execution_quote(self, symbol: str) -> Quote:
+        """Return the last real stock quote at or before the simulated clock.
+
+        This method is intentionally on-demand instead of preloading the full quote tape. It is
+        used only when an entry, exit, partial exit, or pyramid needs an execution price.
+        """
+        if not self.using_real_historical_bars:
+            return await self.get_quote(symbol)
+        await self.initialize()
+        current = self.current_time()
+        cache_key = (symbol, current)
+        cached = self._execution_quote_cache.get(cache_key)
+        if cached:
+            return cached.model_copy(deep=True)
+        headers = self._alpaca_headers()
+        if not headers:
+            raise RuntimeError("Historical execution quote requires Alpaca credentials")
+        start = current - timedelta(seconds=self.settings.nancy_replay_execution_quote_lookback_seconds)
+        params: dict[str, str | int] = {
+            "symbols": symbol,
+            "start": start.isoformat(),
+            "end": current.isoformat(),
+            "feed": self.settings.nancy_replay_alpaca_feed,
+            "limit": 1000,
+            "sort": "desc",
+        }
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.settings.alpaca_market_data_base_url,
+                timeout=15,
+                transport=self._transport,
+            ) as client:
+                response = await client.get("/v2/stocks/quotes", params=params, headers=headers)
+                response.raise_for_status()
+                payload = response.json()
+        except httpx.HTTPError as exc:
+            if self.settings.nancy_replay_require_real_execution_quotes:
+                raise RuntimeError(
+                    f"Alpaca historical execution quote failed for {symbol}; modeled execution fallback is disabled"
+                ) from exc
+            return await self.get_quote(symbol)
+
+        quotes = (payload.get("quotes") or {}).get(symbol) or []
+        if not isinstance(quotes, list):
+            quotes = []
+        selected: tuple[datetime, float, float] | None = None
+        for item in quotes:
+            try:
+                timestamp = self._as_utc(datetime.fromisoformat(str(item["t"])))
+                bid = float(item["bp"])
+                ask = float(item["ap"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if timestamp > current or bid <= 0 or ask <= 0 or ask < bid:
+                continue
+            if selected is None or timestamp > selected[0]:
+                selected = (timestamp, bid, ask)
+        if selected is None:
+            if self.settings.nancy_replay_require_real_execution_quotes:
+                raise RuntimeError(
+                    f"No real historical {self.settings.nancy_replay_alpaca_feed.upper()} quote was available for {symbol} at or before {current.isoformat()}"
+                )
+            return await self.get_quote(symbol)
+
+        scanner_quote = await self.get_quote(symbol)
+        timestamp, bid, ask = selected
+        last = scanner_quote.last
+        if last <= 0 or last < bid * 0.5 or last > ask * 1.5:
+            last = (bid + ask) / 2
+        quote = Quote(
+            symbol=symbol,
+            bid=bid,
+            ask=ask,
+            last=last,
+            volume=scanner_quote.volume,
+            avg_volume=scanner_quote.avg_volume,
+            timestamp=timestamp,
+        )
+        self._execution_quote_cache[cache_key] = quote
+        return quote.model_copy(deep=True)
 
     async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
         await self.initialize()
@@ -277,10 +362,8 @@ class HistoricalReplayProvider(MarketDataProvider):
                 self._alpaca_initialized = True
                 return
             open_utc, close_utc = bounds
-            headers = {
-                "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value(),
-                "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value(),
-            }
+            headers = self._alpaca_headers()
+            assert headers is not None
             params: dict[str, str | int] = {
                 "symbols": ",".join(DEFAULT_SYMBOLS),
                 "timeframe": "1Min",
@@ -350,6 +433,14 @@ class HistoricalReplayProvider(MarketDataProvider):
                     "Alpaca returned no bars for these symbols on this session: " + ", ".join(sorted(missing))
                 )
             self._alpaca_initialized = True
+
+    def _alpaca_headers(self) -> dict[str, str] | None:
+        if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
+            return None
+        return {
+            "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value(),
+            "APCA-API-SECRET-KEY": self.settings.alpaca_paper_secret_key.get_secret_value(),
+        }
 
     def _as_utc(self, value: datetime) -> datetime:
         if value.tzinfo is None:
