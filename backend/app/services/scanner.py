@@ -2,7 +2,7 @@ from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
 from app.domain.chart import ChartIntelligenceEngine
 from app.domain.composite import CompositeOpportunityEngine
-from app.domain.enums import InformationStatus
+from app.domain.enums import InformationStatus, SignalDirection
 from app.domain.provenance import InformationProvenanceEngine
 from app.domain.schemas import (
     AccountSnapshot,
@@ -16,6 +16,13 @@ from app.domain.scoring import OpportunityScorer
 from app.domain.strategies import StrategyContext, StrategyRegistry
 from app.domain.trend import TrendIntelligenceEngine
 from app.services.market_clock import MarketClock
+
+OPTION_DIRECTIONS = {
+    SignalDirection.LONG_CALL,
+    SignalDirection.LONG_PUT,
+    SignalDirection.DEBIT_CALL_SPREAD,
+    SignalDirection.DEBIT_PUT_SPREAD,
+}
 
 
 class MarketScanner:
@@ -77,6 +84,8 @@ class MarketScanner:
         limit: int = 30,
     ) -> tuple[list[Opportunity], int]:
         del account, positions
+        capability = await self.market_data.capability()
+        options_available = capability.real_time_options
         symbols = (await self.market_data.list_tradable_symbols())[:limit]
         opportunities: list[Opportunity] = []
         symbols_scanned = 0
@@ -98,7 +107,11 @@ class MarketScanner:
             trend = self.trend_engine.score(symbol, bars_by_timeframe)
             chart = self.chart_engine.analyze(symbol, bars)
             context = StrategyContext(quote=quote, bars=bars, trend=trend, chart=chart)
-            signals = self.strategies.generate_signals(context)
+            signals = [
+                signal
+                for signal in self.strategies.generate_signals(context)
+                if options_available or signal.direction not in OPTION_DIRECTIONS
+            ]
             provenance = InformationProvenance(
                 source=source,
                 public_status=InformationStatus.PUBLIC,
