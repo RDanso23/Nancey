@@ -2,7 +2,7 @@ name: Apply Hardening Patch
 
 on:
   pull_request:
-    types: [synchronize]
+    types: [synchronize, reopened]
 
 permissions:
   contents: write
