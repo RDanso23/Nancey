@@ -801,6 +801,28 @@ class ReplayPracticeTrader:
         exit_price = order.filled_avg_price or managed.current_price
         realized = (exit_price - managed.entry_price) * order.filled_qty
         managed.current_price = exit_price
+        remaining_qty = max(0.0, managed.qty - order.filled_qty)
+        if remaining_qty > 1e-6:
+            managed.qty = remaining_qty
+            managed.last_action = f"partial_exit:{reason}"
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            await self._append_management_action(
+                managed,
+                "partial_exit",
+                f"Exit {reason} partially filled; residual position remains open",
+                order,
+                realized_pnl=realized,
+            )
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="partial_exit",
+                reason=f"Exit {reason} partially filled; {remaining_qty:.6f} shares remain open",
+                qty=order.filled_qty,
+                order=order,
+                price=exit_price,
+                timestamp=self.status.simulated_clock or utc_now(),
+            )
+        managed.qty = 0.0
         managed.last_action = reason
         journal = await self._load_journal(managed.journal_id)
         if journal:
