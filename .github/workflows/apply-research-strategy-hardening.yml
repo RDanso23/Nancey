@@ -28,6 +28,9 @@ jobs:
       - name: Apply research strategy hardening
         run: python scripts/apply_research_strategy_hardening.py
 
+      - name: Apply compatibility fixes
+        run: python scripts/apply_research_compat_fixes.py
+
       - name: Install backend
         working-directory: backend
         run: python -m pip install -e '.[dev]'
