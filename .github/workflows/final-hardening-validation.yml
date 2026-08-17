@@ -6,6 +6,10 @@ on:
       - agent/nancy-hardening-pass
   workflow_dispatch:
 
+concurrency:
+  group: final-nancy-hardening-validation
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -51,7 +55,9 @@ jobs:
             ../tests/backend/test_research_strategy_hardening.py \
             ../tests/backend/test_confirmation_churn.py \
             ../tests/backend/test_data_integrity_hardening.py \
-            ../tests/backend/test_signal_risk_integrity.py
+            ../tests/backend/test_signal_risk_integrity.py \
+            ../tests/backend/test_parallel_market_stream.py \
+            ../tests/backend/test_point_in_time_evidence.py
 
       - name: Initialize clean test database
         id: database
@@ -93,7 +99,7 @@ jobs:
           ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
           NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
           NANCY_REPLAY_ALPACA_FEED: sip
-          NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
+          NANCY_REPLAY_REQUIRE_REAL_EXECUTION_QUOTES: 'true'
         run: |
           python - <<'PY'
           import asyncio
@@ -123,7 +129,7 @@ jobs:
           ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
           NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
           NANCY_REPLAY_ALPACA_FEED: sip
-          NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
+          NANCY_REPLAY_REQUIRE_REAL_EXECUTION_QUOTES: 'true'
         run: |
           python - <<'PY'
           import asyncio
@@ -146,14 +152,14 @@ jobs:
                       starting_balance=2000,
                       official=False,
                       tick_minutes=15,
-                      label='Final Nancy hardening SIP validation',
+                      label='Final Nancy hardening SIP + real execution NBBO validation',
                   )
               )
               m = result.metrics
               receipt = {
                   'generated_at': datetime.now(tz=UTC).isoformat(),
                   'validated_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd='..', text=True).strip(),
-                  'data_source': 'alpaca_sip_historical',
+                  'data_source': 'alpaca_sip_real_1min_bars_real_execution_nbbo',
                   'real_historical_data': result.data_quality.real_historical_data,
                   'metrics_reconciled': result.data_quality.metrics_reconciled,
                   'reconciliation_error': result.data_quality.reconciliation_error,
@@ -166,13 +172,20 @@ jobs:
                   'winning_trades': m.winning_trades,
                   'losing_trades': m.losing_trades,
                   'win_rate': m.win_rate,
+                  'average_winner': m.average_winner,
+                  'average_loser': m.average_loser,
+                  'largest_winner': m.largest_winner,
+                  'largest_loser': m.largest_loser,
                   'expectancy_per_trade': m.expectancy_per_trade,
                   'profit_factor': m.profit_factor,
+                  'average_holding_period_seconds': m.average_holding_period_seconds,
                   'maximum_drawdown': m.maximum_drawdown,
                   'maximum_drawdown_pct': m.maximum_drawdown_pct,
                   'high_conviction': m.high_conviction_performance,
                   'strategy_pnl': m.performance_by_strategy,
                   'regime_pnl': m.performance_by_market_regime,
+                  'time_of_day_pnl': m.performance_by_time_of_day,
+                  'score_bucket_pnl': m.performance_by_opportunity_score_bucket,
                   'failure_reasons': result.failure_reasons,
                   'data_quality_notes': result.data_quality.notes,
                   'modeling_substitutions': result.data_quality.substitutions_modeling,
