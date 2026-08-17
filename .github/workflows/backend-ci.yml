@@ -43,3 +43,60 @@ jobs:
 
       - name: Pytest
         run: pytest -q
+
+      - name: January-August research replay
+        run: |
+          python - <<'PY'
+          import asyncio
+          import json
+          from datetime import date
+
+          from app.config import Settings
+          from app.domain.schemas import ValidationRunRequest
+          from app.domain.validation import BlindValidationEngine
+          from app.persistence.journal import JournalRepository
+
+          async def main():
+              settings = Settings(nancy_paper_slippage_bps=8)
+              result = await BlindValidationEngine(settings, JournalRepository()).run_blind_historical(
+                  ValidationRunRequest(
+                      start_date=date(2026, 1, 2),
+                      end_date=date(2026, 8, 14),
+                      starting_balance=2000,
+                      official=False,
+                      tick_minutes=15,
+                      label="Jan-Aug corrected research replay",
+                  )
+              )
+              metrics = result.metrics
+              payload = {
+                  "status": result.status.value,
+                  "start_date": result.start_date.isoformat(),
+                  "end_date": result.end_date.isoformat(),
+                  "sessions": len(result.daily_results),
+                  "starting_balance": metrics.starting_balance,
+                  "ending_balance": metrics.ending_balance,
+                  "net_pnl": metrics.net_pnl,
+                  "return_pct": metrics.return_pct,
+                  "total_trades": metrics.total_trades,
+                  "winning_trades": metrics.winning_trades,
+                  "losing_trades": metrics.losing_trades,
+                  "win_rate": metrics.win_rate,
+                  "expectancy_per_trade": metrics.expectancy_per_trade,
+                  "profit_factor": metrics.profit_factor,
+                  "maximum_drawdown": metrics.maximum_drawdown,
+                  "maximum_drawdown_pct": metrics.maximum_drawdown_pct,
+                  "rejected_opportunities": metrics.rejected_opportunities,
+                  "high_conviction": metrics.high_conviction_performance,
+                  "normal_turbo": metrics.normal_turbo_performance,
+                  "strategy_pnl": metrics.performance_by_strategy,
+                  "regime_pnl": metrics.performance_by_market_regime,
+                  "metrics_reconciled": result.data_quality.metrics_reconciled,
+                  "reconciliation_error": result.data_quality.reconciliation_error,
+                  "real_historical_data": result.data_quality.real_historical_data,
+                  "failure_reasons": result.failure_reasons,
+              }
+              print("NANCY_RESEARCH_REPLAY=" + json.dumps(payload, sort_keys=True))
+
+          asyncio.run(main())
+          PY
