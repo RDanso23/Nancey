@@ -24,6 +24,20 @@ jobs:
       - name: Install backend
         run: python -m pip install -e '.[dev]'
 
+      - name: Initialize test database
+        run: |
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+
+          asyncio.run(main())
+          PY
+
       - name: Ruff changed code
         run: ruff check app ../tests/backend/test_strategy_conflict_deadlock.py ../tests/backend/test_catalyst_scoring.py
 
