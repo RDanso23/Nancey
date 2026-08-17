@@ -115,12 +115,25 @@ class HistoricalReplayProvider(MarketDataProvider):
         )
 
     def advance(self, minutes: int = 1) -> bool:
+        """Advance chronologically and expose one final close-management tick.
+
+        When a step reaches the session close, return True once with the simulated clock exactly
+        at the close. ReplayPracticeTrader then gets a final tick to refresh quotes and manage/exit
+        positions using the latest visible bar. A subsequent advance returns False and completes
+        the replay day. This avoids stale cached EOD exits without weakening broker freshness rules.
+        """
         bounds = self.session_bounds()
         if not bounds:
             return False
         _, close_utc = bounds
-        self._simulated_clock = min(self._simulated_clock + timedelta(minutes=minutes), close_utc)
-        return self._simulated_clock < close_utc
+        if self._simulated_clock >= close_utc:
+            return False
+        next_time = self._simulated_clock + timedelta(minutes=minutes)
+        if next_time >= close_utc:
+            self._simulated_clock = close_utc
+            return True
+        self._simulated_clock = next_time
+        return True
 
     def is_complete(self) -> bool:
         bounds = self.session_bounds()
