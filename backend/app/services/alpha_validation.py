@@ -39,6 +39,20 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         super().__init__(settings, repository)
         self.last_alpha_status: dict[str, object] = {}
 
+    @staticmethod
+    def _missing_market_data_quality(session_date, exc: RuntimeError) -> DataQualityReport:
+        """Record an upstream historical-data hole without inventing replacement prices."""
+        return DataQualityReport(
+            real_historical_data=True,
+            missing_bars=1,
+            data_gaps=1,
+            invalid=True,
+            notes=[
+                f"Historical market data unavailable for {session_date.isoformat()}: {exc}. "
+                "No demo or synthetic fallback was used."
+            ],
+        )
+
     async def run_blind_historical(
         self,
         request: ValidationRunRequest,
@@ -118,17 +132,28 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
             journal = await trader.journal(limit=10_000)
             curve = await trader.equity_curve()
             provider = trader.market_data
-            regime = (
-                await self.regime_classifier.classify_provider(provider)
-                if provider
-                else "unknown"
-            )
+            try:
+                regime = (
+                    await self.regime_classifier.classify_provider(provider)
+                    if provider
+                    else "unknown"
+                )
+                day_quality = (
+                    self.data_quality.audit_day(provider, journal)
+                    if provider
+                    else DataQualityReport(missing_bars=1, invalid=True)
+                )
+            except RuntimeError as exc:
+                # Real historical APIs can have isolated exchange/feed holes. Preserve the
+                # period and flag it invalid rather than cherry-picking the date or silently
+                # replacing it with demo bars. Non-data runtime errors still fail closed.
+                message = str(exc).lower()
+                if "historical bars" not in message and "historical data" not in message:
+                    raise
+                regime = "data unavailable"
+                day_quality = self._missing_market_data_quality(session_date, exc)
+
             regime_by_date[session_date.isoformat()] = regime
-            day_quality = (
-                self.data_quality.audit_day(provider, journal)
-                if provider
-                else DataQualityReport(missing_bars=1, invalid=True)
-            )
             quality_reports.append(day_quality)
             all_journal.extend(journal)
             all_curve.extend(curve)
