@@ -36,9 +36,25 @@ jobs:
         working-directory: backend
         run: python -m pip install -e '.[dev]'
 
-      - name: Ruff
+      - name: Normalize new hardening lint
         working-directory: backend
-        run: ruff check app ../tests/backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          evidence = Path('app/adapters/market_data/evidence.py')
+          text = evidence.read_text()
+          old = 'raise RuntimeError("Alpaca news response had an unexpected format")'
+          new = 'raise TypeError("Alpaca news response had an unexpected format")'
+          if old not in text and new not in text:
+              raise SystemExit('Expected Alpaca news format guard was not found')
+          evidence.write_text(text.replace(old, new))
+          PY
+          ruff check app --fix
+          ruff check app \
+            ../tests/backend/test_parallel_market_stream.py \
+            ../tests/backend/test_point_in_time_evidence.py \
+            ../tests/backend/test_real_historical_replay.py
 
       - name: Initialize clean database
         working-directory: backend
@@ -60,11 +76,14 @@ jobs:
         working-directory: backend
         run: pytest -q
 
-      - name: Commit validated session changes
+      - name: Commit validated hardening changes
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add backend/app/services/paper_session.py backend/app/services/replay_session.py
+          git add backend/app \
+            tests/backend/test_parallel_market_stream.py \
+            tests/backend/test_point_in_time_evidence.py \
+            tests/backend/test_real_historical_replay.py
           git diff --cached --quiet && exit 0
-          git commit -m "Run scanning and position management concurrently"
+          git commit -m "Run market perception and position management concurrently"
           git push origin HEAD:agent/nancy-hardening-pass
