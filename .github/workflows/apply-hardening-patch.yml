@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   patch:
+    # One-shot same-repository maintenance job for PR #3 only.
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'agent/nancy-hardening-all-fixes'
     runs-on: ubuntu-latest
     steps:
