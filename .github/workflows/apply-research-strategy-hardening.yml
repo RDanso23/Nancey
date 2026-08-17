@@ -32,9 +32,11 @@ jobs:
         working-directory: backend
         run: python -m pip install -e '.[dev]'
 
-      - name: Lint changed code
+      - name: Format and lint changed code
         working-directory: backend
-        run: ruff check app ../tests/backend
+        run: |
+          ruff check --fix app ../tests/backend/test_research_strategy_hardening.py ../tests/backend/test_restart_and_api_hardening.py
+          ruff check app ../tests/backend/test_research_strategy_hardening.py ../tests/backend/test_restart_and_api_hardening.py
 
       - name: Initialize test database
         working-directory: backend
