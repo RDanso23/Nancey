@@ -25,8 +25,9 @@
     "Real Alpaca SIP 1-minute historical stock bars are used for price and volume."
   ],
   "net_pnl": -20.84,
-  "pipeline_pass": true,
+  "pipeline_pass": false,
   "profit_factor": 0.8304,
+  "pytest_failure_tail": "\n==================================== ERRORS ====================================\n_____________ ERROR collecting test_research_strategy_hardening.py _____________\nImportError while importing test module '/home/runner/work/Nancey/Nancey/tests/backend/test_research_strategy_hardening.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/opt/hostedtoolcache/Python/3.11.15/x64/lib/python3.11/importlib/__init__.py:126: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n../tests/backend/test_research_strategy_hardening.py:9: in <module>\n    from app.services.scanner import DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER\nE   ImportError: cannot import name 'DATA_DEPENDENT_STRATEGIES_WITHOUT_ADAPTER' from 'app.services.scanner' (/home/runner/work/Nancey/Nancey/backend/app/services/scanner.py)\n=========================== short test summary info ============================\nERROR test_research_strategy_hardening.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 1.63s",
   "real_historical_data": true,
   "reconciliation_error": 0.01,
   "regime_pnl": {
@@ -39,10 +40,10 @@
   "stage_outcomes": {
     "database": "success",
     "install": "success",
-    "lint": "success",
-    "replay": "success",
+    "lint": "failure",
+    "replay": "skipped",
     "sip": "success",
-    "tests": "success"
+    "tests": "failure"
   },
   "starting_balance": 2000.0,
   "status": "RESEARCH REPLAY - NOT OFFICIAL VALIDATION",
