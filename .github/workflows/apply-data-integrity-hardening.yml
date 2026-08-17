@@ -27,6 +27,7 @@ jobs:
         run: |
           python scripts/apply_data_integrity_hardening.py
           sed -i 's/family_contributions\["momentum"\] <= 16/family_contributions["directional_trend"] <= 18/' tests/backend/test_composite_opportunities.py
+          git checkout HEAD -- .github/workflows/real-historical-replay.yml
       - name: Install backend
         working-directory: backend
         run: python -m pip install -e '.[dev]'
