@@ -1,3 +1,4 @@
+# Trigger: apply the parallel perception/execution hardening exactly once.
 from pathlib import Path
 
 
