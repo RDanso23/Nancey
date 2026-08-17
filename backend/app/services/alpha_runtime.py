@@ -5,9 +5,9 @@ from typing import Any
 
 from app.adapters.broker.paper import PaperBroker
 from app.config import Settings
-from app.services.alpha_brain import AlphaIntelligenceBrain
 from app.services.alpha_calibration import (
     CalibratedAlphaReplayTrader,
+    ShadowLearningAlphaBrain,
     build_calibrated_alpha_scanner,
 )
 from app.services.alpha_traders import AlphaPaperTrader
@@ -19,8 +19,8 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
     if getattr(runtime, "alpha_installed", False):
         return
 
-    paper_alpha = AlphaIntelligenceBrain(settings)
-    replay_alpha = AlphaIntelligenceBrain(settings)
+    paper_alpha = ShadowLearningAlphaBrain(settings)
+    replay_alpha = ShadowLearningAlphaBrain(settings)
     history = await runtime.repository.list_journal(
         None,
         limit=int(getattr(settings, "nancy_alpha_learning_history_limit", 5000)),
@@ -106,7 +106,7 @@ async def start_alpha_paper_validation(
     config = runtime.validation.config_freezer.freeze(
         starting_balance=starting_balance,
         deterministic_seed=42,
-        data_provider="real_time_paper_alpha_calibrated",
+        data_provider="real_time_paper_alpha_calibrated_shadow",
     )
     await runtime.repository.save_validation_config(config)
     runtime.broker = PaperBroker(
@@ -138,6 +138,7 @@ async def start_alpha_paper_validation(
             "live_trading_enabled": False,
             "alpha_brain_enabled": True,
             "alpha_calibration_enabled": runtime.settings.nancy_alpha_calibration_enabled,
+            "alpha_shadow_learning_enabled": runtime.settings.nancy_alpha_shadow_learning_enabled,
         },
     }
     saved = await runtime.repository.save_paper_validation(
