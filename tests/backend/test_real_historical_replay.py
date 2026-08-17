@@ -91,18 +91,17 @@ async def test_alpaca_replay_execution_quote_uses_latest_nbbo_not_future_quote()
                     "next_page_token": None,
                 },
             )
-        assert request.url.path == "/v2/stocks/quotes"
+        assert request.url.path == "/v2/stocks/AAPL/quotes"
+        assert "symbols" not in request.url.params
         assert request.url.params["feed"] == "sip"
         return httpx.Response(
             200,
             json={
-                "quotes": {
-                    "AAPL": [
-                        {"t": "2026-01-02T14:31:30Z", "bp": 251.0, "ap": 251.2},
-                        {"t": "2026-01-02T14:30:55Z", "bp": 250.45, "ap": 250.55},
-                        {"t": "2026-01-02T14:30:40Z", "bp": 250.40, "ap": 250.60},
-                    ]
-                }
+                "quotes": [
+                    {"t": "2026-01-02T14:31:30Z", "bp": 251.0, "ap": 251.2},
+                    {"t": "2026-01-02T14:30:55Z", "bp": 250.45, "ap": 250.55},
+                    {"t": "2026-01-02T14:30:40Z", "bp": 250.40, "ap": 250.60},
+                ]
             },
         )
 
