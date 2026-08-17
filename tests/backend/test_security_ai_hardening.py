@@ -1,6 +1,9 @@
+from datetime import UTC, datetime
+
 import pytest
 from pydantic import SecretStr
 
+from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider, AlpacaFullMarketProvider
 from app.config import Settings
 from app.services.ai import OpenAIProvider
@@ -30,6 +33,22 @@ def test_blank_secret_wrappers_do_not_count_as_configured():
     assert settings.mutation_token_configured is False
     assert settings.is_paper_configured is False
     assert settings.is_openai_configured is False
+
+
+@pytest.mark.asyncio
+async def test_paper_period_day_rolls_on_new_york_date_not_utc_date():
+    now = [datetime(2026, 8, 18, 1, 0, tzinfo=UTC)]  # Aug 17, 21:00 ET
+    broker = PaperBroker(starting_equity=2000, now_provider=lambda: now[0])
+    broker.account.cash = 2100
+
+    same_market_day = await broker.get_account()
+    assert same_market_day.day_pnl == 100
+
+    now[0] = datetime(2026, 8, 18, 3, 59, tzinfo=UTC)  # Aug 17, 23:59 ET
+    assert (await broker.get_account()).day_pnl == 100
+
+    now[0] = datetime(2026, 8, 18, 4, 1, tzinfo=UTC)  # Aug 18, 00:01 ET
+    assert (await broker.get_account()).day_pnl == 0
 
 
 @pytest.mark.asyncio
