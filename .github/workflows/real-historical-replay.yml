@@ -1,11 +1,10 @@
 name: Real Historical Replay
 
 on:
-  pull_request:
   workflow_dispatch:
 
 concurrency:
-  group: real-historical-replay-${{ github.event.pull_request.number || github.ref }}
+  group: manual-real-historical-replay
   cancel-in-progress: true
 
 jobs:
