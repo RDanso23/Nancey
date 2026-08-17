@@ -24,7 +24,9 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
       - name: Apply structural signal and churn fixes
-        run: python scripts/apply_confirmation_churn_fix.py
+        run: |
+          python scripts/apply_confirmation_churn_fix.py
+          sed -i '/confirming_families =/d' backend/app/domain/composite.py
       - name: Install backend
         working-directory: backend
         run: python -m pip install -e '.[dev]'
