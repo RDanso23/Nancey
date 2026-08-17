@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.replay import HistoricalReplayProvider
 from app.domain.chart import ChartIntelligenceEngine
@@ -26,6 +28,14 @@ class AlphaPaperTrader(AutonomousPaperTrader):
     def __init__(self, *args, alpha: AlphaIntelligenceBrain, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.alpha = alpha
+        self._entry_cooldowns: dict[str, datetime] = {}
+
+    def _cooldown_active(self, symbol: str, now: datetime) -> bool:
+        exited_at = self._entry_cooldowns.get(symbol)
+        if exited_at is None:
+            return False
+        minutes = float(getattr(self.settings, "nancy_alpha_reentry_cooldown_minutes", 30.0))
+        return (now - exited_at).total_seconds() < minutes * 60
 
     async def event_tick(self, symbol: str) -> dict[str, object]:
         """Fast path: manage/analyze the ticker that generated the real-time event first."""
@@ -36,8 +46,13 @@ class AlphaPaperTrader(AutonomousPaperTrader):
             return {"action": "skipped", "reason": "market closed", "symbol": symbol}
         self.status.last_tick_at = utc_now()
         self.broker.set_market_open(True)
-        if symbol in self.positions:
+        was_open = symbol in self.positions
+        if was_open:
             await self._manage_positions(focus_symbol=symbol)
+            # A single event may manage or exit an existing position, but it may not
+            # immediately reverse that decision and re-enter on the same event.
+            await self._save_status(await self.broker.get_account())
+            return {"action": "event_managed", "symbol": symbol, "was_open": True}
         account = await self.broker.get_account()
         positions = await self.broker.get_positions()
         risk = self.risk.snapshot(account, positions, self.status.trades_today)
@@ -45,7 +60,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
             if "Daily hard-loss threshold reached" in risk.blockers:
                 await self.emergency_halt("Daily loss halt")
             return {"action": "event_risk_blocked", "symbol": symbol, "blockers": risk.blockers}
-        if symbol in self.positions or self.status.trades_today >= self.settings.nancy_max_trades_per_day:
+        if self.status.trades_today >= self.settings.nancy_max_trades_per_day:
             return {"action": "event_managed", "symbol": symbol}
         scan_symbol = getattr(self.scanner, "scan_symbol", None)
         if not callable(scan_symbol):
@@ -60,6 +75,10 @@ class AlphaPaperTrader(AutonomousPaperTrader):
         return {"action": "event_tick", "symbol": symbol, "result": result}
 
     async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:
+        if self._cooldown_active(opportunity.symbol, utc_now()):
+            reason = "Alpha post-exit cooldown blocks immediate re-entry"
+            await self._journal_rejection(opportunity, [reason])
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
         assessment = self.alpha.assessment_for(opportunity)
         if not assessment.allowed:
             reason = f"Alpha EV gate rejected setup: {assessment.reason}"
@@ -168,6 +187,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
         reason: str,
     ) -> PositionManagementDecision:
         decision = await super()._exit_position(managed, reason)
+        self._entry_cooldowns[managed.symbol] = utc_now()
         journal = await self._load_journal(managed.journal_id)
         if journal:
             self.alpha.record_trade(journal)
@@ -177,11 +197,20 @@ class AlphaPaperTrader(AutonomousPaperTrader):
 class AlphaReplayTrader(ReplayPracticeTrader):
     def __init__(self, *args, alpha: AlphaIntelligenceBrain, **kwargs) -> None:
         self.alpha = alpha
+        self._entry_cooldowns: dict[str, datetime] = {}
         super().__init__(*args, **kwargs)
 
     async def start(self, config):
         self.alpha.reset_learning()
+        self._entry_cooldowns.clear()
         return await super().start(config)
+
+    def _cooldown_active(self, symbol: str, now: datetime) -> bool:
+        exited_at = self._entry_cooldowns.get(symbol)
+        if exited_at is None:
+            return False
+        minutes = float(getattr(self.settings, "nancy_alpha_reentry_cooldown_minutes", 30.0))
+        return (now - exited_at).total_seconds() < minutes * 60
 
     def _configure_engines(
         self,
@@ -221,6 +250,11 @@ class AlphaReplayTrader(ReplayPracticeTrader):
         self.journal_cache = {}
 
     async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:
+        now = self.status.simulated_clock or utc_now()
+        if self._cooldown_active(opportunity.symbol, now):
+            reason = "Alpha post-exit cooldown blocks replay re-entry"
+            await self._journal_rejection(opportunity, [reason])
+            return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
         assessment = self.alpha.assessment_for(opportunity)
         if not assessment.allowed:
             reason = f"Alpha EV gate rejected replay setup: {assessment.reason}"
@@ -297,6 +331,7 @@ class AlphaReplayTrader(ReplayPracticeTrader):
         reason: str,
     ) -> PositionManagementDecision:
         decision = await super()._exit_position(managed, reason)
+        self._entry_cooldowns[managed.symbol] = self.status.simulated_clock or utc_now()
         journal = await self._load_journal(managed.journal_id)
         if journal:
             self.alpha.record_trade(journal)
