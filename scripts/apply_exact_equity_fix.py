@@ -21,8 +21,8 @@ replace_once(
 
 replace_once(
     REPLAY,
-    '''            account = await self.broker.get_account()\n            self.status.current_equity = account.equity\n''',
-    '''            account = await self.broker.get_account()\n            self.status.current_equity = self.broker.exact_equity()\n''',
+    '''    async def _save_status(self) -> None:\n        if self.broker:\n            account = await self.broker.get_account()\n            self.status.current_equity = account.equity\n            self.status.realized_pnl = account.realized_pnl\n''',
+    '''    async def _save_status(self) -> None:\n        if self.broker:\n            account = await self.broker.get_account()\n            self.status.current_equity = self.broker.exact_equity()\n            self.status.realized_pnl = account.realized_pnl\n''',
 )
 
 print("Applied exact replay equity chaining fix.")
