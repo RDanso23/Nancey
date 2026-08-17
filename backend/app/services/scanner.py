@@ -12,6 +12,7 @@ from app.domain.schemas import (
     InformationProvenance,
     Opportunity,
     Position,
+    Quote,
     ScannerSnapshot,
 )
 from app.domain.scoring import OpportunityScorer
@@ -87,6 +88,11 @@ class MarketScanner:
         if not symbols:
             return [], 0
 
+        # Alpaca supports a multi-symbol latest-quotes endpoint. When the provider exposes it,
+        # take one common quote snapshot first and let independent workers fetch/analyze bars.
+        # This preserves concurrent brains while avoiding one extra REST call per symbol.
+        preloaded_quotes = await self._bulk_quotes_if_available(symbols)
+
         # Each symbol gets an independent analysis task. The semaphore bounds simultaneous
         # market-data work so Nancy can react to co-occurring moves without flooding the feed.
         semaphore = asyncio.Semaphore(self.max_concurrency)
@@ -96,7 +102,11 @@ class MarketScanner:
             async with semaphore:
                 try:
                     async with asyncio.timeout(self.symbol_timeout_seconds):
-                        per_symbol[index] = await self._analyze_symbol(symbol, risk_meter)
+                        per_symbol[index] = await self._analyze_symbol(
+                            symbol,
+                            risk_meter,
+                            quote=preloaded_quotes.get(symbol),
+                        )
                 except TimeoutError:
                     per_symbol[index] = []
                 except Exception:  # noqa: BLE001 - isolate one bad symbol from the full scan
@@ -115,8 +125,24 @@ class MarketScanner:
         ]
         return sorted(opportunities, key=lambda item: item.score, reverse=True), len(symbols)
 
-    async def _analyze_symbol(self, symbol: str, risk_meter: int) -> list[Opportunity]:
-        quote = await self.market_data.get_quote(symbol)
+    async def _bulk_quotes_if_available(self, symbols: list[str]) -> dict[str, Quote]:
+        bulk_method = getattr(self.market_data, "get_quotes_bulk", None)
+        if not callable(bulk_method):
+            return {}
+        try:
+            async with asyncio.timeout(self.symbol_timeout_seconds):
+                result = await bulk_method(symbols)
+            return result if isinstance(result, dict) else {}
+        except Exception:  # noqa: BLE001 - per-symbol fallback remains available
+            return {}
+
+    async def _analyze_symbol(
+        self,
+        symbol: str,
+        risk_meter: int,
+        quote: Quote | None = None,
+    ) -> list[Opportunity]:
+        quote = quote or await self.market_data.get_quote(symbol)
         if quote.last <= 3 or quote.spread_pct > 0.03 or quote.volume < 100_000:
             return []
 
