@@ -33,7 +33,7 @@ class OpportunityScorer:
             score = float(signal.metadata.get("catalyst_score", 0))
         except (TypeError, ValueError):
             return 0
-        return max(0, min(100, int(round(score))))
+        return max(0, min(100, round(score)))
 
     def score(
         self,
