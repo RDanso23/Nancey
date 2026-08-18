@@ -42,7 +42,6 @@ from app.services.alpha_scanner import build_alpha_scanner
 from app.services.alpha_traders import AlphaPaperTrader
 from app.services.replay_session import ReplayPracticeTrader
 
-
 DISCOVERY_SYMBOLS = [
     "AAPL",
     "AMD",
