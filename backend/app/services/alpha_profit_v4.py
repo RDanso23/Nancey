@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, ClassVar
 
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
@@ -27,7 +27,7 @@ class AlphaProfitV4Brain(DiscoveryAlphaBrain):
 
     MODEL_VERSION = "alpha-profit-v4"
 
-    POSITIVE = {
+    POSITIVE: ClassVar[dict[str, int]] = {
         **DiscoveryAlphaBrain.POSITIVE,
         "raises full-year guidance": 30,
         "raises revenue guidance": 30,
@@ -43,7 +43,7 @@ class AlphaProfitV4Brain(DiscoveryAlphaBrain):
         "initiated at buy": 18,
         "approved": 20,
     }
-    NEGATIVE = {
+    NEGATIVE: ClassVar[dict[str, int]] = {
         **DiscoveryAlphaBrain.NEGATIVE,
         "earnings miss": 26,
         "revenue miss": 24,
