@@ -5,7 +5,6 @@ import pytest
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
 from app.domain.enums import InformationStatus, SignalDirection
-from app.domain.provenance import InformationProvenanceEngine
 from app.domain.schemas import (
     AccountSnapshot,
     CompositeOpportunity,
