@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Any
 
 from app.config import Settings
 from app.domain.enums import MarketDataMode, ReplaySessionState, ReplaySpeed
@@ -41,6 +42,33 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         super().__init__(settings, repository)
         self.last_alpha_status: dict[str, object] = {}
 
+    def _build_alpha(self) -> ShadowLearningAlphaBrain:
+        return ShadowLearningAlphaBrain(self.settings)
+
+    def _build_trader(self, alpha: ShadowLearningAlphaBrain) -> Any:
+        return SequentialAlphaReplayTrader(
+            settings=self.settings,
+            risk=RiskManager(self.settings),
+            execution=ExecutionIntelligenceEngine(),
+            repository=self.repository,
+            auto_loop=False,
+            alpha=alpha,
+        )
+
+    def _data_provider_label(self, request: ValidationRunRequest) -> str:
+        return (
+            "full_market_historical_unavailable"
+            if request.data_mode == MarketDataMode.FULL_MARKET
+            else "alpha_calibrated_shadow_historical_replay"
+        )
+
+    def _validation_note(self) -> str:
+        return (
+            "Alpha historical replay uses sequential past-only executed-trade and matured "
+            "shadow learning with a frozen conservative EV calibration; real-time news/SEC "
+            "event latency is not reproduced by bar-only replay."
+        )
+
     @staticmethod
     def _missing_market_data_quality(session_date, exc: RuntimeError) -> DataQualityReport:
         """Record an upstream historical-data hole without inventing replacement prices."""
@@ -60,15 +88,10 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         self,
         request: ValidationRunRequest,
     ) -> ValidationRunResult:
-        data_provider = (
-            "full_market_historical_unavailable"
-            if request.data_mode == MarketDataMode.FULL_MARKET
-            else "alpha_calibrated_shadow_historical_replay"
-        )
         config = self.config_freezer.freeze(
             starting_balance=request.starting_balance,
             deterministic_seed=request.deterministic_seed,
-            data_provider=data_provider,
+            data_provider=self._data_provider_label(request),
         )
         await self.repository.save_validation_config(config)
         sessions = self.trading_sessions(request.start_date, request.end_date)
@@ -93,17 +116,10 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         # A new brain is created once per chronological run. It is never preloaded with
         # future replay results. Executed and shadow outcomes are learned only after they
         # occur or mature in simulated time.
-        alpha = ShadowLearningAlphaBrain(self.settings)
+        alpha = self._build_alpha()
 
         for session_date in sessions:
-            trader = SequentialAlphaReplayTrader(
-                settings=self.settings,
-                risk=RiskManager(self.settings),
-                execution=ExecutionIntelligenceEngine(),
-                repository=self.repository,
-                auto_loop=False,
-                alpha=alpha,
-            )
+            trader = self._build_trader(alpha)
             status = await trader.start(
                 ReplayPracticeConfig(
                     replay_date=session_date,
@@ -184,11 +200,7 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
             balance = final_status.current_equity
 
         combined_quality = self.data_quality.combine(quality_reports)
-        combined_quality.notes.append(
-            "Alpha historical replay uses sequential past-only executed-trade and matured "
-            "shadow learning with a frozen conservative EV calibration; real-time news/SEC "
-            "event latency is not reproduced by bar-only replay."
-        )
+        combined_quality.notes.append(self._validation_note())
         if request.data_mode == MarketDataMode.FULL_MARKET:
             combined_quality.notes.append(
                 "Full Market historical entitlement unavailable in this environment; "
@@ -227,7 +239,7 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         )
         self.last_alpha_status = alpha.status()
         self.last_alpha_status["calibration"] = {
-            "model_version": "alpha-calibrated-v2-shadow",
+            "model_version": getattr(alpha, "MODEL_VERSION", "alpha-calibrated-v2-shadow"),
             "assessments": calibration_assessments,
             "passes": calibration_passes,
             "rejections": sum(calibration_rejections.values()),
