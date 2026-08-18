@@ -152,6 +152,16 @@ class MarketScanner:
         ]
         return sorted(opportunities, key=lambda item: item.score, reverse=True), len(symbols)
 
+    async def scan_symbol(self, symbol: str, risk_meter: int) -> list[CompositeOpportunity]:
+        """Analyze one event symbol without triggering an unnecessary broad-universe rescan."""
+        try:
+            async with asyncio.timeout(self.symbol_timeout_seconds):
+                raw = await self._analyze_symbol(symbol, risk_meter)
+        except (TimeoutError, Exception):  # noqa: BLE001 - one event must not break the stream
+            return []
+        composites, _metrics = self.composite_engine.aggregate(raw)
+        return [item for item in composites if self._profit_quality_pass(item)]
+
     async def _bulk_quotes_if_available(self, symbols: list[str]) -> dict[str, Quote]:
         bulk_method = getattr(self.market_data, "get_quotes_bulk", None)
         if not callable(bulk_method):
