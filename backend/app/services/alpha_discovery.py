@@ -1152,7 +1152,11 @@ def install_dynamic_universe(provider: AlpacaBasicProvider, settings: Settings) 
     curated liquid universe instead of substituting unknown data.
     """
 
-    provider._discovery_symbols = list(DISCOVERY_SYMBOLS)
+    provider._discovery_symbols = [
+        "SPY",
+        "QQQ",
+        *[symbol for symbol in DISCOVERY_SYMBOLS if symbol not in {"SPY", "QQQ"}],
+    ]
     provider._discovery_symbols_at = None
 
     async def list_discovery_symbols(self) -> list[str]:
