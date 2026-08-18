@@ -1,0 +1,38 @@
+name: V3 Fix Benchmark Fallback
+
+on:
+  push:
+    branches:
+      - agent/alpha-discovery-v3
+    paths:
+      - '.github/workflows/v3-fix-benchmark-fallback.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+        with:
+          ref: agent/alpha-discovery-v3
+
+      - name: Reserve benchmark symbols in fallback universe
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path('backend/app/services/alpha_discovery.py')
+          text = path.read_text()
+          old = '    provider._discovery_symbols = list(DISCOVERY_SYMBOLS)\n'
+          new = '    provider._discovery_symbols = [\n        "SPY",\n        "QQQ",\n        *[symbol for symbol in DISCOVERY_SYMBOLS if symbol not in {"SPY", "QQQ"}],\n    ]\n'
+          if old not in text:
+              raise SystemExit('Expected fallback initializer not found')
+          path.write_text(text.replace(old, new, 1))
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add backend/app/services/alpha_discovery.py
+          git commit -m 'Reserve SPY and QQQ in dynamic universe fallback'
+          git push origin HEAD:agent/alpha-discovery-v3
