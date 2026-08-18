@@ -216,11 +216,13 @@ class AfterHoursAlphaLab:
         prior_high = max(bar.high for bar in prior[-15:])
         recent_low = min(bar.low for bar in bars[-5:])
 
-        if latest.close >= prior_high * 0.998 and mom5 > 0.001 and volume_accel >= 1.15:
+        # The closed-market lab studies both explosive and orderly trends. It is research-only,
+        # so moderate volume may create a sample; actual entries remain subject to stricter V4 gates.
+        if latest.close >= prior_high * 0.998 and mom5 > 0.001 and volume_accel >= 1.03:
             return "v4_breakout"
         if vwap > 0 and recent_low <= vwap and latest.close > vwap and mom15 > 0.001:
             return "v4_pullback_reclaim"
-        if mom15 > 0.006 and mom5 > 0.0015 and volume_accel >= 1.25:
+        if mom15 > 0.004 and mom5 > 0.001 and volume_accel >= 1.03:
             return "v4_momentum"
         return None
 
