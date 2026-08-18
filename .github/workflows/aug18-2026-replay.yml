@@ -2,6 +2,11 @@ name: August 18 2026 Replay
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/aug18-2026-replay.yml'
+      - 'scripts/run_aug18_2026_replay.py'
 
 jobs:
   replay:
