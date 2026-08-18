@@ -1,0 +1,162 @@
+name: Nancy Today Paper Trading
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/today-paper-trading.yml'
+
+concurrency:
+  group: nancy-live-paper-session
+  cancel-in-progress: false
+
+jobs:
+  paper-trading:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    env:
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+      ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
+      ALPACA_MARKET_DATA_BASE_URL: https://data.alpaca.markets
+      NANCY_ENV: paper-ci
+      NANCY_DATABASE_URL: sqlite+aiosqlite:///./nancy.db
+      NANCY_TRADING_MODE: paper
+      NANCY_MARKET_DATA_MODE: basic
+      NANCY_LIVE_TRADING_ENABLED: 'false'
+      NANCY_AUTO_START_PAPER_SESSION: 'true'
+      NANCY_V4_ENABLED: 'true'
+      NANCY_V4_AFTER_HOURS_ENABLED: 'true'
+      NANCY_REALTIME_EVENT_BRAIN_ENABLED: 'true'
+      NANCY_REALTIME_MARKET_DATA_FEED: iex
+      NANCY_PAPER_LOOP_INTERVAL_SECONDS: '5'
+      NANCY_ALLOW_EXTENDED_HOURS_PAPER: 'false'
+      NANCY_PAPER_SLIPPAGE_BPS: '8'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install Nancy backend
+        run: python -m pip install -e 'backend[dev]'
+
+      - name: Verify paper credentials
+        shell: bash
+        run: |
+          if [[ -z "$ALPACA_PAPER_API_KEY" || -z "$ALPACA_PAPER_SECRET_KEY" ]]; then
+            echo 'Alpaca paper secrets are missing.'
+            exit 1
+          fi
+          echo 'Paper credentials are configured. Live trading remains forced OFF.'
+
+      - name: Start Nancy V4 paper engine
+        shell: bash
+        run: |
+          mkdir -p paper-artifacts
+          nohup uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 > paper-artifacts/nancy-paper.log 2>&1 &
+          echo $! > /tmp/nancy-paper.pid
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8000/api/paper-session/status > paper-artifacts/start-status.json; then
+              echo 'Nancy API is up and the autonomous paper session has initialized.'
+              cat paper-artifacts/start-status.json
+              exit 0
+            fi
+            if ! kill -0 "$(cat /tmp/nancy-paper.pid)" 2>/dev/null; then
+              echo 'Nancy backend exited during startup.'
+              cat paper-artifacts/nancy-paper.log
+              exit 1
+            fi
+            sleep 1
+          done
+          echo 'Nancy backend did not become healthy.'
+          cat paper-artifacts/nancy-paper.log
+          exit 1
+
+      - name: Run through today's regular market session
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import signal
+          import time
+          import urllib.request
+          from datetime import datetime, time as dtime
+          from zoneinfo import ZoneInfo
+
+          ET = ZoneInfo('America/New_York')
+          close_time = dtime(16, 0)
+          pid = int(open('/tmp/nancy-paper.pid').read().strip())
+          snapshots = []
+
+          def backend_alive():
+              try:
+                  os.kill(pid, 0)
+                  return True
+              except OSError:
+                  return False
+
+          def get_json(url):
+              with urllib.request.urlopen(url, timeout=20) as response:
+                  return json.loads(response.read().decode())
+
+          while True:
+              now = datetime.now(ET)
+              close = datetime.combine(now.date(), close_time, tzinfo=ET)
+              if now >= close:
+                  break
+              if not backend_alive():
+                  raise SystemExit('Nancy backend stopped unexpectedly during the market session')
+              try:
+                  status = get_json('http://127.0.0.1:8000/api/paper-session/status')
+                  snapshots.append({'checked_at_et': now.isoformat(), 'status': status})
+                  with open('paper-artifacts/session-snapshots.json', 'w') as fh:
+                      json.dump(snapshots, fh, indent=2)
+                  print(
+                      f"{now.isoformat()} | state={status.get('state')} "
+                      f"trades={status.get('trades_today')} pnl={status.get('daily_pnl')}"
+                  )
+              except Exception as exc:
+                  print(f'Status check failed: {type(exc).__name__}: {exc}')
+              remaining = max(1, int((close - datetime.now(ET)).total_seconds()))
+              time.sleep(min(300, remaining))
+
+          print('Regular market close reached; collecting Nancy results.')
+          PY
+
+      - name: Stop paper session and save results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p paper-artifacts
+          curl -sS -X POST http://127.0.0.1:8000/api/paper-session/stop \
+            -H 'Content-Type: application/json' \
+            -d '{"generate_report":true}' > paper-artifacts/eod-report.json || true
+          curl -sS http://127.0.0.1:8000/api/paper-session/status > paper-artifacts/final-status.json || true
+          curl -sS http://127.0.0.1:8000/api/journal > paper-artifacts/journal.json || true
+          curl -sS http://127.0.0.1:8000/api/analytics > paper-artifacts/analytics.json || true
+          curl -sS http://127.0.0.1:8000/api/analytics/equity-curve > paper-artifacts/equity-curve.json || true
+          curl -sS http://127.0.0.1:8000/api/alpha/status > paper-artifacts/alpha-status.json || true
+          curl -sS http://127.0.0.1:8000/api/after-hours/status > paper-artifacts/after-hours-status.json || true
+          if [[ -f /tmp/nancy-paper.pid ]]; then
+            kill "$(cat /tmp/nancy-paper.pid)" 2>/dev/null || true
+          fi
+
+      - name: Upload today's Nancy paper results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nancy-paper-session-results
+          path: paper-artifacts/
+          if-no-files-found: warn
+          retention-days: 30
