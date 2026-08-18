@@ -1,0 +1,111 @@
+name: Alpha Discovery V3 Holdout
+
+on:
+  pull_request:
+    paths:
+      - 'backend/app/services/alpha_discovery.py'
+      - 'backend/app/services/alpha_discovery_validation.py'
+      - 'backend/app/services/alpha_runtime.py'
+      - 'backend/app/services/alpha_validation.py'
+      - 'backend/app/config.py'
+      - 'tests/backend/test_alpha_discovery.py'
+      - '.github/workflows/alpha-discovery-v3-holdout.yml'
+  workflow_dispatch:
+
+jobs:
+  frozen-walk-forward:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+      NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
+      NANCY_REPLAY_ALPACA_FEED: iex
+      NANCY_REPLAY_MODELED_SPREAD_BPS: 10
+      NANCY_PAPER_SLIPPAGE_BPS: 8
+      NANCY_LIVE_TRADING_ENABLED: 'false'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend
+        run: python -m pip install -e '.[dev]'
+
+      - name: Check Alpaca credentials
+        id: credentials
+        shell: bash
+        run: |
+          if [[ -n "$ALPACA_PAPER_API_KEY" && -n "$ALPACA_PAPER_SECRET_KEY" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "V3_HOLDOUT_SKIPPED=Alpaca paper credential secrets are not configured."
+          fi
+
+      - name: Initialize validation database
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+
+          asyncio.run(main())
+          PY
+
+      - name: Run frozen July-August 2024 V3 holdout
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          python - <<'PY'
+          import asyncio
+          import json
+          from datetime import date
+
+          from app.config import Settings
+          from app.persistence.journal import JournalRepository
+          from app.services.alpha_discovery_validation import run_frozen_walk_forward_holdout
+
+          async def main():
+              result = await run_frozen_walk_forward_holdout(
+                  settings=Settings(),
+                  repository=JournalRepository(),
+                  training_start=date(2024, 4, 1),
+                  training_end=date(2024, 6, 28),
+                  holdout_start=date(2024, 7, 1),
+                  holdout_end=date(2024, 8, 30),
+                  starting_balance=2000.0,
+                  tick_minutes=15,
+              )
+              summary = result.summary()
+              summary["holdout_data_quality"] = {
+                  "future_leakage_events": result.holdout.data_quality.future_leakage_events,
+                  "invalid": result.holdout.data_quality.invalid,
+                  "notes": result.holdout.data_quality.notes,
+              }
+              print("NANCY_ALPHA_DISCOVERY_V3_HOLDOUT=" + json.dumps(summary, sort_keys=True))
+              if not summary["frozen_holdout"]["learning_frozen"]:
+                  raise RuntimeError("Holdout learning was not frozen")
+              if not summary["real_historical_data"]:
+                  raise RuntimeError("V3 holdout did not use real historical data")
+              if not summary["metrics_reconciled"]:
+                  raise RuntimeError("V3 holdout metrics did not reconcile")
+              if result.holdout.data_quality.future_leakage_events != 0:
+                  raise RuntimeError("Future-data leakage detected in V3 holdout")
+
+          asyncio.run(main())
+          PY
