@@ -116,6 +116,17 @@ class Settings(BaseSettings):
     nancy_alpha_shadow_negative_expectancy_r: float = -0.05
     nancy_alpha_shadow_negative_max_profit_factor: float = 0.80
 
+    # Alpha Discovery V3 promotes only statistically supported setup families. Executed
+    # trades remain stronger evidence than shadow observations, and the live gate is separate.
+    nancy_alpha_discovery_champion_samples: int = 40
+    nancy_alpha_discovery_challenger_samples: int = 15
+    nancy_alpha_discovery_disable_samples: int = 20
+    nancy_alpha_promotion_min_executed_trades: int = 100
+    nancy_alpha_promotion_min_profit_factor: float = 1.25
+    nancy_alpha_promotion_min_expectancy_r: float = 0.08
+    nancy_alpha_promotion_max_top_winner_dependency: float = 0.35
+    nancy_alpha_promotion_min_champions: int = 2
+
     # SEC automated access requires a declared operator User-Agent. Blank disables SEC polling.
     nancy_sec_user_agent: str = ""
 
