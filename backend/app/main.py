@@ -36,17 +36,26 @@ async def lifespan(app: FastAPI):
         )
         await realtime_brain.start()
 
+    after_hours_lab = getattr(runtime, "after_hours_lab", None)
+    if after_hours_lab is not None:
+        await after_hours_lab.start()
+
     app.state.realtime_brain = realtime_brain
+    app.state.after_hours_lab = after_hours_lab
     logger.info(
         "nancy_runtime_started",
         mode=runtime.trading_mode,
         market_data=runtime.market_data_mode,
         alpha_brain=True,
+        alpha_model="alpha-profit-v4",
         realtime_event_brain=bool(realtime_brain and realtime_brain.active),
+        after_hours_lab=bool(after_hours_lab and after_hours_lab.status().get("active")),
     )
     try:
         yield
     finally:
+        if after_hours_lab is not None:
+            await after_hours_lab.stop()
         if realtime_brain is not None:
             await realtime_brain.stop()
         logger.info("nancy_runtime_stopped")
@@ -55,7 +64,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Full Nancy API",
     description="Adaptive AI trading platform API. Defaults to paper trading and basic data.",
-    version="0.2.0-alpha",
+    version="0.3.0-alpha-profit-v4",
     lifespan=lifespan,
 )
 app.add_middleware(
@@ -83,6 +92,22 @@ async def realtime_status(request: Request) -> dict[str, object]:
     if brain is None:
         return {"enabled": False, "active": False}
     return brain.status()
+
+
+@app.get("/api/after-hours/status")
+async def after_hours_status(request: Request) -> dict[str, object]:
+    lab = getattr(request.app.state, "after_hours_lab", None)
+    if lab is None:
+        return {"enabled": False, "active": False}
+    return lab.status()
+
+
+@app.post("/api/after-hours/run")
+async def after_hours_run(request: Request) -> dict[str, object]:
+    lab = getattr(request.app.state, "after_hours_lab", None)
+    if lab is None:
+        return {"enabled": False, "action": "unavailable"}
+    return await lab.run_cycle(force=False)
 
 
 app.include_router(router)
