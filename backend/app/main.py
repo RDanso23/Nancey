@@ -94,6 +94,20 @@ async def realtime_status(request: Request) -> dict[str, object]:
     return brain.status()
 
 
+@app.post("/api/realtime/turbo")
+async def realtime_turbo_event(request: Request, payload: dict[str, object]) -> dict[str, object]:
+    """Feed a Turbo alert into Nancy's paper-only event evaluation path."""
+    brain = getattr(request.app.state, "realtime_brain", None)
+    if brain is None:
+        return {"accepted": False, "reason": "realtime_event_brain_unavailable"}
+
+    symbol = str(payload.get("symbol") or "")
+    reason = str(payload.get("reason") or payload.get("alert_type") or "turbo_alert")
+    raw_metadata = payload.get("metadata")
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+    return await brain.submit_turbo_event(symbol=symbol, reason=reason, metadata=metadata)
+
+
 @app.get("/api/after-hours/status")
 async def after_hours_status(request: Request) -> dict[str, object]:
     lab = getattr(request.app.state, "after_hours_lab", None)
