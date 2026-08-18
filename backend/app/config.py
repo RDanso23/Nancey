@@ -127,6 +127,28 @@ class Settings(BaseSettings):
     nancy_alpha_promotion_max_top_winner_dependency: float = 0.35
     nancy_alpha_promotion_min_champions: int = 2
 
+    # Alpha Profit V4: aggressive, evidence-driven scaling and closed-market research.
+    # The $1k/month target remains a stretch objective, never a forced income floor.
+    nancy_v4_enabled: bool = True
+    nancy_v4_min_entry_quality: int = 60
+    nancy_v4_champion_min_entry_quality: int = 52
+    nancy_v4_champion_min_executed_samples: int = 20
+    nancy_v4_elite_champion_min_executed_samples: int = 30
+    nancy_v4_max_qualified_trades_per_day: int = 8
+    nancy_v4_extended_min_expectancy_r: float = 0.10
+    nancy_v4_extended_min_profit_factor: float = 1.30
+    nancy_v4_extended_min_expected_value_r: float = 0.20
+    nancy_v4_extended_min_win_probability: float = 0.52
+    nancy_v4_extended_max_risk_meter: int = 30
+    nancy_v4_after_hours_enabled: bool = True
+    nancy_v4_after_hours_interval_seconds: float = 900.0
+    nancy_v4_after_hours_symbol_limit: int = 20
+    nancy_v4_after_hours_workers: int = 3
+    nancy_v4_after_hours_bars: int = 240
+    nancy_v4_after_hours_horizon_bars: int = 15
+    nancy_v4_after_hours_lookback_bars: int = 20
+    nancy_v4_after_hours_sample_stride: int = 5
+
     # SEC automated access requires a declared operator User-Agent. Blank disables SEC polling.
     nancy_sec_user_agent: str = ""
 

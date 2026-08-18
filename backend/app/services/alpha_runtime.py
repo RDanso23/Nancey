@@ -6,27 +6,28 @@ from typing import Any
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
-from app.services.alpha_discovery import (
-    DiscoveryAlphaBrain,
-    DiscoveryAlphaPaperTrader,
-    DiscoveryAlphaReplayTrader,
-    DiscoveryRiskManager,
-    build_discovery_alpha_scanner,
-    install_dynamic_universe,
+from app.services.after_hours_lab import AfterHoursAlphaLab
+from app.services.alpha_discovery import install_dynamic_universe
+from app.services.alpha_profit_v4 import (
+    AlphaProfitV4Brain,
+    AlphaProfitV4PaperTrader,
+    AlphaProfitV4ReplayTrader,
+    AlphaProfitV4RiskManager,
+    build_v4_alpha_scanner,
 )
-from app.services.alpha_discovery_validation import DiscoveryAlphaBlindValidationEngine
+from app.services.alpha_profit_v4_validation import AlphaProfitV4BlindValidationEngine
 
 
 async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
-    """Install Alpha Discovery V3 without relaxing any hard portfolio-risk control."""
+    """Install Alpha Profit V4 while preserving Nancy's hard portfolio-risk authority."""
     if getattr(runtime, "alpha_installed", False):
         return
 
     if isinstance(runtime.market_data, AlpacaBasicProvider):
         install_dynamic_universe(runtime.market_data, settings)
 
-    paper_alpha = DiscoveryAlphaBrain(settings)
-    replay_alpha = DiscoveryAlphaBrain(settings)
+    paper_alpha = AlphaProfitV4Brain(settings)
+    replay_alpha = AlphaProfitV4Brain(settings)
     history = await runtime.repository.list_journal(
         None,
         limit=int(getattr(settings, "nancy_alpha_learning_history_limit", 5000)),
@@ -35,10 +36,10 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
 
     runtime.alpha = paper_alpha
     runtime.replay_alpha = replay_alpha
-    runtime.risk = DiscoveryRiskManager(settings)
-    runtime.validation = DiscoveryAlphaBlindValidationEngine(settings, runtime.repository)
-    runtime.scanner = build_discovery_alpha_scanner(runtime.market_data, settings, paper_alpha)
-    runtime.paper_session = DiscoveryAlphaPaperTrader(
+    runtime.risk = AlphaProfitV4RiskManager(settings, paper_alpha)
+    runtime.validation = AlphaProfitV4BlindValidationEngine(settings, runtime.repository)
+    runtime.scanner = build_v4_alpha_scanner(runtime.market_data, settings, paper_alpha)
+    runtime.paper_session = AlphaProfitV4PaperTrader(
         settings=settings,
         broker=runtime.broker,
         market_data=runtime.market_data,
@@ -49,12 +50,17 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
         analytics=runtime.analytics,
         alpha=paper_alpha,
     )
-    runtime.replay_session = DiscoveryAlphaReplayTrader(
+    runtime.replay_session = AlphaProfitV4ReplayTrader(
         settings=settings,
-        risk=runtime.risk,
+        risk=AlphaProfitV4RiskManager(settings, replay_alpha),
         execution=runtime.execution,
         repository=runtime.repository,
         alpha=replay_alpha,
+    )
+    runtime.after_hours_lab = AfterHoursAlphaLab(
+        settings=settings,
+        runtime=runtime,
+        alpha=paper_alpha,
     )
 
     original_activate_full = runtime.activate_full_market
@@ -65,7 +71,7 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
         if capability.full_market_scanner:
             if isinstance(self.market_data, AlpacaBasicProvider):
                 install_dynamic_universe(self.market_data, self.settings)
-            self.scanner = build_discovery_alpha_scanner(
+            self.scanner = build_v4_alpha_scanner(
                 self.market_data,
                 self.settings,
                 self.alpha,
@@ -78,7 +84,7 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
         capability = await original_set_basic()
         if isinstance(self.market_data, AlpacaBasicProvider):
             install_dynamic_universe(self.market_data, self.settings)
-        self.scanner = build_discovery_alpha_scanner(
+        self.scanner = build_v4_alpha_scanner(
             self.market_data,
             self.settings,
             self.alpha,
@@ -90,19 +96,22 @@ async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
     async def alpha_status(self):
         account = await self.broker.get_account()
         calibration = getattr(self.scanner, "calibration_status", None)
+        after_hours = getattr(self, "after_hours_lab", None)
         return {
+            "model_version": "alpha-profit-v4",
             "paper": self.alpha.status(account),
             "calibration": calibration() if callable(calibration) else {},
             "replay": self.replay_alpha.status(),
             "validation": getattr(self.validation, "last_alpha_status", {}),
+            "after_hours": after_hours.status() if after_hours is not None else {},
             "live_trading_enabled": self.settings.nancy_live_trading_enabled,
             "profit_objective_policy": {
                 "weekly_usd": self.settings.nancy_weekly_profit_objective_usd,
                 "monthly_usd": self.settings.nancy_monthly_profit_objective_usd,
                 "upside_cap_usd": None,
                 "policy": (
-                    "aggressive positive-edge optimization; never force trades, leverage, "
-                    "or hard-risk expansion to catch up"
+                    "maximize qualified after-cost profit aggressively; never force trades, "
+                    "borrow edge from offline research, or expand hard risk to catch up"
                 ),
             },
         }
@@ -121,12 +130,12 @@ async def start_alpha_paper_validation(
     runtime: Any,
     starting_balance: float = 2000.0,
 ) -> dict[str, object]:
-    """Keep Discovery V3 active during the 30-60 day paper-validation workflow."""
+    """Keep Alpha Profit V4 active during real-time paper validation."""
     await runtime.paper_session.stop(generate_report=False)
     config = runtime.validation.config_freezer.freeze(
         starting_balance=starting_balance,
         deterministic_seed=42,
-        data_provider="real_time_paper_alpha_discovery_v3",
+        data_provider="real_time_paper_alpha_profit_v4",
     )
     await runtime.repository.save_validation_config(config)
     runtime.broker = PaperBroker(
@@ -134,7 +143,8 @@ async def start_alpha_paper_validation(
         slippage_bps=runtime.settings.nancy_paper_slippage_bps,
         stale_after_seconds=runtime.settings.nancy_paper_stale_quote_seconds,
     )
-    runtime.paper_session = DiscoveryAlphaPaperTrader(
+    runtime.risk = AlphaProfitV4RiskManager(runtime.settings, runtime.alpha)
+    runtime.paper_session = AlphaProfitV4PaperTrader(
         settings=runtime.settings,
         broker=runtime.broker,
         market_data=runtime.market_data,
@@ -153,15 +163,17 @@ async def start_alpha_paper_validation(
         "starting_balance": starting_balance,
         "requirements": {
             "trading_days": "30-60",
-            "minimum_completed_trades": runtime.settings.nancy_alpha_promotion_min_executed_trades
-            if hasattr(runtime.settings, "nancy_alpha_promotion_min_executed_trades")
-            else 100,
+            "minimum_completed_trades": runtime.settings.nancy_alpha_promotion_min_executed_trades,
             "manual_trade_selection_allowed": False,
             "live_trading_enabled": False,
-            "alpha_brain_enabled": True,
-            "alpha_discovery_v3_enabled": True,
+            "alpha_profit_v4_enabled": True,
             "champion_challenger_enabled": True,
             "mfe_mae_exit_learning_enabled": True,
+            "setup_specific_entry_quality_enabled": True,
+            "enhanced_catalyst_classification_enabled": True,
+            "adaptive_champion_trade_frequency_enabled": True,
+            "after_hours_research_enabled": runtime.settings.nancy_v4_after_hours_enabled,
+            "offline_research_can_promote_champion_alone": False,
             "dynamic_universe_enabled": isinstance(runtime.market_data, AlpacaBasicProvider),
             "monthly_profit_objective_usd": runtime.settings.nancy_monthly_profit_objective_usd,
             "weekly_profit_objective_usd": runtime.settings.nancy_weekly_profit_objective_usd,
@@ -174,7 +186,7 @@ async def start_alpha_paper_validation(
         payload,
     )
     return {
-        "action": "alpha_discovery_v3_paper_validation_started",
+        "action": "alpha_profit_v4_paper_validation_started",
         "paper_status": status.model_dump(mode="json"),
         **saved,
     }
