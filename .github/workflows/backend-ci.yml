@@ -38,6 +38,9 @@ jobs:
           asyncio.run(main())
           PY
 
+      - name: Ruff V3 import-order diagnostic
+        run: ruff check --fix --diff app/services/alpha_discovery.py || true
+
       - name: Ruff changed code
         run: ruff check app ../tests/backend/test_strategy_conflict_deadlock.py ../tests/backend/test_catalyst_scoring.py ../tests/backend/test_replay_close_management.py ../tests/backend/test_real_historical_replay.py ../tests/backend/test_parallel_brain.py ../tests/backend/test_realtime_event_brain.py ../tests/backend/test_alpha_brain.py ../tests/backend/test_alpha_calibration.py ../tests/backend/test_alpha_shadow_learning.py ../tests/backend/test_alpha_discovery.py
 
