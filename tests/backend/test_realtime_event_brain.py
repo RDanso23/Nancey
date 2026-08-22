@@ -68,7 +68,7 @@ async def test_price_spike_updates_cache_and_emits_immediate_trigger():
     quote = await provider.get_quote("NVDA")
     assert quote.last == pytest.approx(101.0)
     assert brain.queue.qsize() == 1
-    trigger = brain.queue.get_nowait()
+    _priority, _sequence, trigger = brain.queue.get_nowait()
     assert trigger["symbol"] == "NVDA"
     assert trigger["reason"] == "price_spike"
 
