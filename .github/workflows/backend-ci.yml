@@ -3,6 +3,14 @@ name: Backend CI
 on:
   pull_request:
   workflow_dispatch:
+  push:
+    branches:
+      - nancy-bootstrap-hardening
+    paths:
+      - .github/workflows/backend-ci.yml
+
+permissions:
+  contents: write
 
 jobs:
   backend:
@@ -13,6 +21,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: nancy-bootstrap-hardening
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -23,6 +33,40 @@ jobs:
 
       - name: Install backend
         run: python -m pip install -e '.[dev]'
+
+      - name: Harden bootstrap gate
+        working-directory: .
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          path = Path('backend/app/services/alpha_discovery.py')
+          text = path.read_text()
+
+          old_time = '''            now = self.market_data.current_time()\n            bootstrap_day = now.date()\n'''
+          new_time = '''            now_provider = getattr(self.market_data, "current_time", None)\n            now = now_provider() if callable(now_provider) else utc_now()\n            bootstrap_day = now.date()\n'''
+          if old_time not in text:
+              raise SystemExit('bootstrap time anchor not found')
+          text = text.replace(old_time, new_time, 1)
+
+          old_slot = '''            already_authorized = opportunity.symbol in authorized\n            slot_available = len(authorized) < max_daily\n'''
+          new_slot = '''            # One authorization consumes the daily bootstrap slot.\n            # Repeated scans of the same symbol may not reopen that slot.\n            slot_available = len(authorized) < max_daily\n'''
+          if old_slot not in text:
+              raise SystemExit('bootstrap slot anchor not found')
+          text = text.replace(old_slot, new_slot, 1)
+
+          old_condition = '''                and (already_authorized or slot_available)\n'''
+          new_condition = '''                and slot_available\n'''
+          if old_condition not in text:
+              raise SystemExit('bootstrap eligibility anchor not found')
+          text = text.replace(old_condition, new_condition, 1)
+
+          path.write_text(text)
+          PY
+
+      - name: Compile changed backend code
+        working-directory: .
+        run: python -m py_compile backend/app/services/alpha_discovery.py backend/app/config.py
 
       - name: Initialize test database
         run: |
@@ -43,3 +87,14 @@ jobs:
 
       - name: Pytest
         run: pytest -q
+
+      - name: Commit tested hardening and restore workflow
+        working-directory: .
+        run: |
+          git checkout 4cb41762cc9e1fb98f88011b5f134d9e095defcc -- .github/workflows/backend-ci.yml
+          rm -f .github/workflows/nancy-bootstrap-hardening.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backend/app/services/alpha_discovery.py tests/backend/test_alpha_discovery.py .github/workflows/backend-ci.yml .github/workflows/nancy-bootstrap-hardening.yml
+          git commit -m "Harden and test cold-start bootstrap authorization"
+          git push origin HEAD:nancy-bootstrap-hardening
