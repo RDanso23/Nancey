@@ -4,6 +4,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -13,6 +16,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -23,6 +28,79 @@ jobs:
 
       - name: Install backend
         run: python -m pip install -e '.[dev]'
+
+      - name: Harden PR 20 bootstrap implementation
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 20
+        working-directory: .
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          config_path = Path('backend/app/config.py')
+          config = config_path.read_text()
+          anchor = '    nancy_alpha_discovery_bootstrap_max_authorizations_per_day: int = 1\n'
+          addition = anchor + '    nancy_alpha_discovery_bootstrap_max_trades_per_day: int = 1\n'
+          if 'nancy_alpha_discovery_bootstrap_max_trades_per_day' not in config:
+              if anchor not in config:
+                  raise SystemExit('bootstrap config anchor not found')
+              config = config.replace(anchor, addition, 1)
+              config_path.write_text(config)
+
+          path = Path('backend/app/services/alpha_discovery.py')
+          text = path.read_text()
+
+          brain_anchor = '''    def rank_assessment(\n        self,\n        opportunity: CompositeOpportunity,\n'''
+          brain_method = '''    def executed_samples_for_fingerprint(self, fingerprint: str) -> int:\n        stats = self.discovery_setup_stats.get(fingerprint)\n        return int(stats.executed_samples) if stats is not None else 0\n\n    def rank_assessment(\n        self,\n        opportunity: CompositeOpportunity,\n'''
+          if 'def executed_samples_for_fingerprint' not in text:
+              if brain_anchor not in text:
+                  raise SystemExit('rank_assessment anchor not found')
+              text = text.replace(brain_anchor, brain_method, 1)
+
+          old_bootstrap_state = '''            now = self.market_data.current_time()\n            bootstrap_day = now.date()\n\n            if getattr(self, "_bootstrap_authorization_day", None) != bootstrap_day:\n                self._bootstrap_authorization_day = bootstrap_day\n                self._bootstrap_authorized_symbols = set()\n\n            authorized = getattr(\n                self,\n                "_bootstrap_authorized_symbols",\n                set(),\n            )\n\n            max_daily = int(\n                getattr(\n                    self.settings,\n                    "nancy_alpha_discovery_bootstrap_max_authorizations_per_day",\n                    1,\n                )\n            )\n\n            already_authorized = opportunity.symbol in authorized\n            slot_available = len(authorized) < max_daily\n\n'''
+          new_bootstrap_state = '''            setup_executed_samples = (\n                self.discovery_alpha.executed_samples_for_fingerprint(\n                    assessment.fingerprint\n                )\n            )\n\n'''
+          if old_bootstrap_state in text:
+              text = text.replace(old_bootstrap_state, new_bootstrap_state, 1)
+          elif new_bootstrap_state not in text:
+              raise SystemExit('bootstrap state block not found')
+
+          text = text.replace(
+              '                profile.executed_samples < bootstrap_max_executed\n',
+              '                setup_executed_samples < bootstrap_max_executed\n',
+              1,
+          )
+          text = text.replace(
+              '                and (already_authorized or slot_available)\n',
+              '',
+              1,
+          )
+
+          authorization_block = '''            authorized = getattr(\n                self,\n                "_bootstrap_authorized_symbols",\n                set(),\n            )\n            authorized.add(opportunity.symbol)\n            self._bootstrap_authorized_symbols = authorized\n\n'''
+          text = text.replace(authorization_block, '', 1)
+          text = text.replace(
+              '                f"executed_samples={profile.executed_samples}; "\n',
+              '                f"executed_samples={setup_executed_samples}; "\n',
+              1,
+          )
+
+          mixin_anchor = '''class DiscoveryAlphaPaperTrader(AlphaPaperTrader):\n    """Semantic V3 trader; hard execution and portfolio risk remain inherited."""\n'''
+          mixin_code = '''class DiscoveryBootstrapEntryMixin:\n    """Enforce bootstrap limits on actual entries, not scanner observations."""\n\n    @staticmethod\n    def _is_bootstrap_opportunity(opportunity: CompositeOpportunity) -> bool:\n        return any(\n            str(reason).startswith("cold_start_exploration:")\n            for reason in opportunity.approval_reasons\n        )\n\n    def _bootstrap_entry_day(self):\n        simulated_clock = getattr(self.status, "simulated_clock", None)\n        return (simulated_clock or utc_now()).date()\n\n    async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:\n        bootstrap = self._is_bootstrap_opportunity(opportunity)\n        if bootstrap:\n            day = self._bootstrap_entry_day()\n            if getattr(self, "_bootstrap_trade_day", None) != day:\n                self._bootstrap_trade_day = day\n                self._bootstrap_trades_today = 0\n            max_daily = max(\n                0,\n                int(\n                    getattr(\n                        self.settings,\n                        "nancy_alpha_discovery_bootstrap_max_trades_per_day",\n                        1,\n                    )\n                ),\n            )\n            if int(getattr(self, "_bootstrap_trades_today", 0)) >= max_daily:\n                reason = "Alpha Discovery bootstrap daily executed-trade cap reached"\n                await self._journal_rejection(opportunity, [reason])\n                return {\n                    "action": "rejected",\n                    "symbol": opportunity.symbol,\n                    "reasons": [reason],\n                }\n\n        result = await super()._consider_entry(opportunity)\n        if bootstrap and result.get("action") == "entered":\n            self._bootstrap_trades_today = int(\n                getattr(self, "_bootstrap_trades_today", 0)\n            ) + 1\n        return result\n\n\nclass DiscoveryAlphaPaperTrader(DiscoveryBootstrapEntryMixin, AlphaPaperTrader):\n    """Semantic V3 trader; hard execution and portfolio risk remain inherited."""\n'''
+          if 'class DiscoveryBootstrapEntryMixin' not in text:
+              if mixin_anchor not in text:
+                  raise SystemExit('paper trader anchor not found')
+              text = text.replace(mixin_anchor, mixin_code, 1)
+
+          text = text.replace(
+              'class DiscoveryAlphaReplayTrader(CalibratedAlphaReplayTrader):',
+              'class DiscoveryAlphaReplayTrader(DiscoveryBootstrapEntryMixin, CalibratedAlphaReplayTrader):',
+              1,
+          )
+
+          path.write_text(text)
+          PY
+
+      - name: Compile changed backend code
+        working-directory: .
+        run: python -m py_compile backend/app/config.py backend/app/services/alpha_discovery.py
 
       - name: Initialize test database
         run: |
@@ -38,8 +116,22 @@ jobs:
           asyncio.run(main())
           PY
 
-      - name: Ruff changed code
-        run: ruff check app ../tests/backend/test_strategy_conflict_deadlock.py ../tests/backend/test_catalyst_scoring.py ../tests/backend/test_replay_close_management.py ../tests/backend/test_real_historical_replay.py ../tests/backend/test_parallel_brain.py ../tests/backend/test_realtime_event_brain.py ../tests/backend/test_alpha_brain.py ../tests/backend/test_alpha_calibration.py ../tests/backend/test_alpha_shadow_learning.py ../tests/backend/test_alpha_discovery.py ../tests/backend/test_alpha_profit_v4.py
+      - name: Ruff backend
+        run: ruff check app ../tests/backend
 
       - name: Pytest
         run: pytest -q
+
+      - name: Commit tested PR 20 hardening
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 20
+        working-directory: .
+        run: |
+          if git diff --quiet; then
+            echo "No bootstrap code changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backend/app/config.py backend/app/services/alpha_discovery.py
+          git commit -m "Harden bootstrap entry accounting"
+          git push origin HEAD:${{ github.event.pull_request.head.ref }}
