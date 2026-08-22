@@ -137,6 +137,7 @@ class Settings(BaseSettings):
     nancy_alpha_discovery_bootstrap_enabled: bool = True
     nancy_alpha_discovery_bootstrap_max_executed_samples: int = 3
     nancy_alpha_discovery_bootstrap_max_authorizations_per_day: int = 1
+    nancy_alpha_discovery_bootstrap_max_trades_per_day: int = 1
     nancy_alpha_discovery_bootstrap_min_score: int = 92
     nancy_alpha_discovery_bootstrap_min_confirmations: int = 3
     nancy_alpha_discovery_bootstrap_min_win_probability: float = 0.455

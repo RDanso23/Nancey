@@ -88,6 +88,62 @@ def test_correlated_strategies_do_not_count_as_eight_independent_confirmations()
     assert "breakout" in composite.opportunity_score_breakdown.family_contributions
 
 
+def test_momentum_and_trend_are_one_independent_evidence_group():
+    engine = CompositeOpportunityEngine()
+    raw = [
+        make_raw_opportunity("momentum"),
+        make_raw_opportunity("trend-following"),
+    ]
+
+    composite = engine.aggregate(raw)[0][0]
+
+    assert composite.independent_confirmation_count == 1
+
+
+def test_breakout_vwap_and_chart_pattern_are_one_independent_evidence_group():
+    engine = CompositeOpportunityEngine()
+    raw = [
+        make_raw_opportunity("breakout"),
+        make_raw_opportunity("vwap-continuation"),
+        make_raw_opportunity("gap-continuation"),
+    ]
+
+    composite = engine.aggregate(raw)[0][0]
+
+    assert composite.independent_confirmation_count == 1
+
+
+def test_orcl_style_stack_counts_three_independent_groups_not_five():
+    engine = CompositeOpportunityEngine()
+    raw = [
+        make_raw_opportunity("momentum"),
+        make_raw_opportunity("breakout"),
+        make_raw_opportunity("trend-following"),
+        make_raw_opportunity("vwap-continuation"),
+        make_raw_opportunity("relative-strength"),
+    ]
+
+    composite = engine.aggregate(raw)[0][0]
+
+    assert composite.independent_confirmation_count == 3
+    assert composite.raw_strategy_signal_count == 5
+
+
+def test_catalyst_and_options_add_genuinely_independent_evidence_groups():
+    engine = CompositeOpportunityEngine()
+    raw = [
+        make_raw_opportunity("momentum"),
+        make_raw_opportunity("breakout"),
+        make_raw_opportunity("relative-strength"),
+        make_raw_opportunity("earnings-momentum"),
+        make_raw_opportunity("bullish-options-momentum"),
+    ]
+
+    composite = engine.aggregate(raw)[0][0]
+
+    assert composite.independent_confirmation_count == 5
+
+
 def test_conflicting_signals_reduce_confidence():
     engine = CompositeOpportunityEngine()
     confirming_raw = [

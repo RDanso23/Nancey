@@ -433,6 +433,10 @@ class DiscoveryAlphaBrain(ShadowLearningAlphaBrain):
             return setup
         return strategy_profile
 
+    def executed_samples_for_fingerprint(self, fingerprint: str) -> int:
+        stats = self.discovery_setup_stats.get(fingerprint)
+        return int(stats.executed_samples) if stats is not None else 0
+
     def rank_assessment(
         self,
         opportunity: CompositeOpportunity,
@@ -836,33 +840,14 @@ class DiscoveryAlphaMarketScanner(CalibratedAlphaMarketScanner):
                     3,
                 )
             )
-
-            now = self.market_data.current_time()
-            bootstrap_day = now.date()
-
-            if getattr(self, "_bootstrap_authorization_day", None) != bootstrap_day:
-                self._bootstrap_authorization_day = bootstrap_day
-                self._bootstrap_authorized_symbols = set()
-
-            authorized = getattr(
-                self,
-                "_bootstrap_authorized_symbols",
-                set(),
-            )
-
-            max_daily = int(
-                getattr(
-                    self.settings,
-                    "nancy_alpha_discovery_bootstrap_max_authorizations_per_day",
-                    1,
+            setup_executed_samples = (
+                self.discovery_alpha.executed_samples_for_fingerprint(
+                    assessment.fingerprint
                 )
             )
 
-            already_authorized = opportunity.symbol in authorized
-            slot_available = len(authorized) < max_daily
-
             bootstrap_eligible = bool(
-                profile.executed_samples < bootstrap_max_executed
+                setup_executed_samples < bootstrap_max_executed
                 and opportunity.score
                 >= int(
                     getattr(
@@ -903,7 +888,6 @@ class DiscoveryAlphaMarketScanner(CalibratedAlphaMarketScanner):
                         25,
                     )
                 )
-                and (already_authorized or slot_available)
             )
 
         if profile.state == "champion":
@@ -956,17 +940,9 @@ class DiscoveryAlphaMarketScanner(CalibratedAlphaMarketScanner):
             # Bootstrap trades never receive High-Conviction authority.
             opportunity.high_conviction_candidate = False
 
-            authorized = getattr(
-                self,
-                "_bootstrap_authorized_symbols",
-                set(),
-            )
-            authorized.add(opportunity.symbol)
-            self._bootstrap_authorized_symbols = authorized
-
             opportunity.approval_reasons.append(
                 "cold_start_exploration: calibration passed; "
-                f"executed_samples={profile.executed_samples}; "
+                f"executed_samples={setup_executed_samples}; "
                 f"bootstrap size cap={fraction:.0%}"
             )
 
@@ -1102,7 +1078,55 @@ class DiscoveryRiskManager(RiskManager):
         return approval
 
 
-class DiscoveryAlphaPaperTrader(AlphaPaperTrader):
+class DiscoveryBootstrapEntryMixin:
+    """Enforce bootstrap limits on actual entries, not scanner observations."""
+
+    @staticmethod
+    def _is_bootstrap_opportunity(opportunity: CompositeOpportunity) -> bool:
+        return any(
+            str(reason).startswith("cold_start_exploration:")
+            for reason in opportunity.approval_reasons
+        )
+
+    def _bootstrap_entry_day(self):
+        simulated_clock = getattr(self.status, "simulated_clock", None)
+        return (simulated_clock or utc_now()).date()
+
+    async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:
+        bootstrap = self._is_bootstrap_opportunity(opportunity)
+        if bootstrap:
+            day = self._bootstrap_entry_day()
+            if getattr(self, "_bootstrap_trade_day", None) != day:
+                self._bootstrap_trade_day = day
+                self._bootstrap_trades_today = 0
+            max_daily = max(
+                0,
+                int(
+                    getattr(
+                        self.settings,
+                        "nancy_alpha_discovery_bootstrap_max_trades_per_day",
+                        1,
+                    )
+                ),
+            )
+            if int(getattr(self, "_bootstrap_trades_today", 0)) >= max_daily:
+                reason = "Alpha Discovery bootstrap daily executed-trade cap reached"
+                await self._journal_rejection(opportunity, [reason])
+                return {
+                    "action": "rejected",
+                    "symbol": opportunity.symbol,
+                    "reasons": [reason],
+                }
+
+        result = await super()._consider_entry(opportunity)
+        if bootstrap and result.get("action") == "entered":
+            self._bootstrap_trades_today = int(
+                getattr(self, "_bootstrap_trades_today", 0)
+            ) + 1
+        return result
+
+
+class DiscoveryAlphaPaperTrader(DiscoveryBootstrapEntryMixin, AlphaPaperTrader):
     """Semantic V3 trader; hard execution and portfolio risk remain inherited."""
 
 
@@ -1293,7 +1317,7 @@ def build_discovery_alpha_scanner(
     )
 
 
-class DiscoveryAlphaReplayTrader(CalibratedAlphaReplayTrader):
+class DiscoveryAlphaReplayTrader(DiscoveryBootstrapEntryMixin, CalibratedAlphaReplayTrader):
     """Replay trader using V3 discovery, broader symbols, historical news and smart sizing."""
 
     def _configure_engines(
