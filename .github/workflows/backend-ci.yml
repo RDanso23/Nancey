@@ -3,32 +3,16 @@ name: Backend CI
 on:
   pull_request:
   workflow_dispatch:
-  push:
-    branches:
-      - nancy-bootstrap-hardening
-    paths:
-      - .github/workflows/backend-ci.yml
-
-permissions:
-  contents: write
 
 jobs:
   backend:
     runs-on: ubuntu-latest
-    env:
-      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
-      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
-      NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
-      NANCY_REPLAY_ALPACA_FEED: iex
-      NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
     defaults:
       run:
         working-directory: backend
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          ref: nancy-bootstrap-hardening
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -40,46 +24,8 @@ jobs:
       - name: Install backend
         run: python -m pip install -e '.[dev]'
 
-      - name: Harden bootstrap gate
-        working-directory: .
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-
-          path = Path('backend/app/services/alpha_discovery.py')
-          text = path.read_text()
-
-          old_time = '''            now = self.market_data.current_time()\n            bootstrap_day = now.date()\n'''
-          new_time = '''            now_provider = getattr(self.market_data, "current_time", None)\n            now = now_provider() if callable(now_provider) else utc_now()\n            bootstrap_day = now.date()\n'''
-          if old_time in text:
-              text = text.replace(old_time, new_time, 1)
-          elif new_time not in text:
-              raise SystemExit('bootstrap time anchor not found')
-
-          old_slot = '''            already_authorized = opportunity.symbol in authorized\n            slot_available = len(authorized) < max_daily\n'''
-          new_slot = '''            # One authorization consumes the daily bootstrap slot.\n            # Repeated scans of the same symbol may not reopen that slot.\n            slot_available = len(authorized) < max_daily\n'''
-          if old_slot in text:
-              text = text.replace(old_slot, new_slot, 1)
-          elif new_slot not in text:
-              raise SystemExit('bootstrap slot anchor not found')
-
-          old_condition = '''                and (already_authorized or slot_available)\n'''
-          new_condition = '''                and slot_available\n'''
-          if old_condition in text:
-              text = text.replace(old_condition, new_condition, 1)
-          elif new_condition not in text:
-              raise SystemExit('bootstrap eligibility anchor not found')
-
-          path.write_text(text)
-          PY
-
-      - name: Compile changed backend code
-        working-directory: .
-        run: python -m py_compile backend/app/services/alpha_discovery.py backend/app/config.py
-
       - name: Initialize test database
         run: |
-          rm -f nancy.db
           python - <<'PY'
           import asyncio
           from app.persistence.database import engine
@@ -92,115 +38,8 @@ jobs:
           asyncio.run(main())
           PY
 
-      - name: Ruff backend and regression tests
-        run: ruff check app ../tests/backend
+      - name: Ruff changed code
+        run: ruff check app ../tests/backend/test_strategy_conflict_deadlock.py ../tests/backend/test_catalyst_scoring.py ../tests/backend/test_replay_close_management.py ../tests/backend/test_real_historical_replay.py ../tests/backend/test_parallel_brain.py ../tests/backend/test_realtime_event_brain.py ../tests/backend/test_alpha_brain.py ../tests/backend/test_alpha_calibration.py ../tests/backend/test_alpha_shadow_learning.py ../tests/backend/test_alpha_discovery.py ../tests/backend/test_alpha_profit_v4.py
 
-      - name: Pytest full backend suite
+      - name: Pytest
         run: pytest -q
-
-      - name: Check replay credentials
-        id: credentials
-        shell: bash
-        run: |
-          if [[ -n "$ALPACA_PAPER_API_KEY" && -n "$ALPACA_PAPER_SECRET_KEY" ]]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Run V4 30-session bootstrap validation
-        if: steps.credentials.outputs.available == 'true'
-        working-directory: backend
-        run: |
-          rm -f nancy.db
-          python - <<'PY'
-          import asyncio
-          import json
-          from datetime import date
-          from pathlib import Path
-
-          from app.config import Settings
-          from app.domain.schemas import ValidationRunRequest
-          from app.persistence.database import engine as db_engine
-          from app.persistence.journal import JournalRepository
-          from app.persistence.models import Base
-          from app.services.alpha_profit_v4_validation import AlphaProfitV4BlindValidationEngine
-
-          async def main():
-              async with db_engine.begin() as connection:
-                  await connection.run_sync(Base.metadata.create_all)
-
-              settings = Settings(
-                  nancy_paper_slippage_bps=8,
-                  nancy_alpha_cold_start_min_relative_strength_15m=0.0015,
-              )
-              validation = AlphaProfitV4BlindValidationEngine(settings, JournalRepository())
-              result = await validation.run_blind_historical(
-                  ValidationRunRequest(
-                      start_date=date(2026, 7, 13),
-                      end_date=date(2026, 8, 21),
-                      starting_balance=2000,
-                      official=False,
-                      tick_minutes=15,
-                      label='V4 bootstrap hardening 30-session research replay',
-                  )
-              )
-              metrics = result.metrics
-              payload = {
-                  'status': result.status.value,
-                  'run_id': result.run_id,
-                  'run_number': result.run_number,
-                  'start_date': result.start_date.isoformat(),
-                  'end_date': result.end_date.isoformat(),
-                  'sessions': len(result.daily_results),
-                  'starting_balance': metrics.starting_balance,
-                  'ending_balance': metrics.ending_balance,
-                  'net_pnl': metrics.net_pnl,
-                  'return_pct': metrics.return_pct,
-                  'total_trades': metrics.total_trades,
-                  'winning_trades': metrics.winning_trades,
-                  'losing_trades': metrics.losing_trades,
-                  'win_rate': metrics.win_rate,
-                  'expectancy_per_trade': metrics.expectancy_per_trade,
-                  'profit_factor': metrics.profit_factor,
-                  'maximum_drawdown': metrics.maximum_drawdown,
-                  'maximum_drawdown_pct': metrics.maximum_drawdown_pct,
-                  'sharpe_ratio': metrics.sharpe_ratio,
-                  'sortino_ratio': metrics.sortino_ratio,
-                  'rejected_opportunities': metrics.rejected_opportunities,
-                  'opportunity_accounting': metrics.opportunity_accounting.model_dump(mode='json'),
-                  'performance_by_strategy': metrics.performance_by_strategy,
-                  'performance_by_market_regime': metrics.performance_by_market_regime,
-                  'completed_trade_ledger': [item.model_dump(mode='json') for item in metrics.completed_trade_ledger],
-                  'daily_results': [item.model_dump(mode='json') for item in result.daily_results],
-                  'data_quality': result.data_quality.model_dump(mode='json'),
-                  'failure_reasons': result.failure_reasons,
-                  'alpha_status': validation.last_alpha_status,
-              }
-              out = Path('../validation-results')
-              out.mkdir(exist_ok=True)
-              (out / 'v4-bootstrap-30-session.json').write_text(
-                  json.dumps(payload, indent=2, sort_keys=True, default=str)
-              )
-              print(json.dumps(payload, indent=2, sort_keys=True, default=str))
-
-          asyncio.run(main())
-          PY
-
-      - name: Record replay skipped state
-        if: steps.credentials.outputs.available != 'true'
-        working-directory: .
-        run: |
-          mkdir -p validation-results
-          printf '%s\n' '{"status":"skipped","reason":"GitHub Alpaca paper secrets are not configured"}' > validation-results/v4-bootstrap-30-session.json
-
-      - name: Commit tested hardening and validation result
-        working-directory: .
-        run: |
-          git checkout 4cb41762cc9e1fb98f88011b5f134d9e095defcc -- .github/workflows/backend-ci.yml
-          rm -f .github/workflows/nancy-bootstrap-hardening.yml
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add backend/app/services/alpha_discovery.py tests/backend .github/workflows/backend-ci.yml .github/workflows/nancy-bootstrap-hardening.yml validation-results/v4-bootstrap-30-session.json
-          git commit -m "Validate hardened cold-start bootstrap"
-          git push origin HEAD:nancy-bootstrap-hardening
