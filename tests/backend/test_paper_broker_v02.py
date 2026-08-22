@@ -40,6 +40,46 @@ async def test_partial_fill_when_order_exceeds_available_participation():
 
 
 @pytest.mark.asyncio
+async def test_marketable_buy_limit_never_fills_above_stated_limit():
+    broker = PaperBroker(starting_equity=10_000, slippage_bps=8)
+    broker.set_quote(quote(ask=100.0, last=99.95, volume=100_000))
+
+    order = await broker.submit_order(
+        Order(
+            symbol="MSFT",
+            side=OrderSide.BUY,
+            qty=1,
+            order_type=OrderType.MARKETABLE_LIMIT,
+            limit_price=100.05,
+        )
+    )
+
+    assert order.status == OrderStatus.FILLED
+    assert order.filled_avg_price == 100.05
+    assert order.filled_avg_price <= order.limit_price
+
+
+@pytest.mark.asyncio
+async def test_non_marketable_buy_limit_is_not_forced_to_fill():
+    broker = PaperBroker(starting_equity=10_000, slippage_bps=8)
+    broker.set_quote(quote(ask=100.1, last=100.0, volume=100_000))
+
+    order = await broker.submit_order(
+        Order(
+            symbol="MSFT",
+            side=OrderSide.BUY,
+            qty=1,
+            order_type=OrderType.MARKETABLE_LIMIT,
+            limit_price=100.0,
+        )
+    )
+
+    assert order.status == OrderStatus.ACCEPTED
+    assert order.filled_qty == 0
+    assert order.filled_avg_price is None
+
+
+@pytest.mark.asyncio
 async def test_duplicate_order_protection_rejects_second_client_id():
     broker = PaperBroker(starting_equity=10_000)
     broker.set_quote(quote())
