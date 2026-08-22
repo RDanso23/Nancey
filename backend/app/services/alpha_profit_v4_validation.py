@@ -14,6 +14,7 @@ from app.services.alpha_profit_v4 import (
     AlphaProfitV4RiskManager,
 )
 from app.services.alpha_validation import AlphaBlindValidationEngine
+from app.services.replay_session import ReplayPracticeTrader
 
 
 class WalkForwardAlphaProfitV4Brain(AlphaProfitV4Brain):
@@ -54,6 +55,16 @@ class WalkForwardAlphaProfitV4Brain(AlphaProfitV4Brain):
         return payload
 
 
+
+class SequentialAlphaProfitV4ReplayTrader(AlphaProfitV4ReplayTrader):
+    """Preserve only past-session V4 learning during chronological validation."""
+
+    async def start(self, config):
+        # Bypass AlphaReplayTrader.start(), which resets learning each session.
+        # The validation engine owns one fresh brain for this complete run.
+        return await ReplayPracticeTrader.start(self, config)
+
+
 class AlphaProfitV4BlindValidationEngine(AlphaBlindValidationEngine):
     """Chronological V4 validation using the exact V4 scanner/trader/risk path."""
 
@@ -68,7 +79,7 @@ class AlphaProfitV4BlindValidationEngine(AlphaBlindValidationEngine):
         return self.shared_alpha
 
     def _build_trader(self, alpha):
-        return AlphaProfitV4ReplayTrader(
+        return SequentialAlphaProfitV4ReplayTrader(
             settings=self.settings,
             risk=AlphaProfitV4RiskManager(self.settings, alpha),
             execution=ExecutionIntelligenceEngine(),

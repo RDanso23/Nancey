@@ -73,6 +73,34 @@ DEFAULT_FAMILY_CAPS = {
     SignalFamily.VWAP.value: 10.0,
 }
 
+INDEPENDENT_EVIDENCE_GROUPS = {
+    # These are directionally related views of the same underlying
+    # price-action/momentum evidence and should not each count as a
+    # fully independent confirmation.
+    SignalFamily.MOMENTUM: "directional_momentum",
+    SignalFamily.TREND: "directional_momentum",
+
+    # Breakouts, VWAP behavior, chart patterns, and mean reversion are
+    # structural price-action evidence.
+    SignalFamily.BREAKOUT: "price_structure",
+    SignalFamily.VWAP: "price_structure",
+    SignalFamily.CHART_PATTERN: "price_structure",
+    SignalFamily.MEAN_REVERSION: "price_structure",
+
+    # Benchmark-relative strength adds genuinely different market context.
+    SignalFamily.RELATIVE_STRENGTH: "benchmark_relative_strength",
+
+    # External/news catalysts and derivative-market evidence remain
+    # genuinely independent sources.
+    SignalFamily.CATALYST: "public_catalyst",
+    SignalFamily.OPTIONS: "options_market",
+}
+
+
+def independent_evidence_group(family: SignalFamily) -> str:
+    return INDEPENDENT_EVIDENCE_GROUPS.get(family, family.value)
+
+
 DEFAULT_FRESHNESS_THRESHOLDS = {
     FeedType.QUOTES.value: 30.0,
     FeedType.TRADES.value: 15.0,
@@ -211,9 +239,27 @@ class CompositeOpportunityEngine:
             )
 
         confirming_families = {signal.family for signal in confirming}
-        independent_count = len(confirming_families)
-        duplicate_signal_count = max(0, len(confirming) - independent_count)
-        conflict_penalty = min(42.0, len(conflict_messages) * 10.0 + len(conflicting) * 2.0)
+
+        # Independence is based on genuinely different evidence sources,
+        # not merely different strategy labels derived from the same inputs.
+        independent_groups = {
+            independent_evidence_group(signal.family)
+            for signal in confirming
+        }
+        independent_count = len(independent_groups)
+
+        # Preserve duplicate penalty semantics for repeated signals within
+        # the same family. Cross-family correlation is handled by the
+        # evidence-group independence calculation above.
+        duplicate_signal_count = max(
+            0,
+            len(confirming) - len(confirming_families),
+        )
+
+        conflict_penalty = min(
+            42.0,
+            len(conflict_messages) * 10.0 + len(conflicting) * 2.0,
+        )
         duplicate_penalty = min(18.0, duplicate_signal_count * 1.5)
         independent_bonus = min(16.0, independent_count * 3.5)
 

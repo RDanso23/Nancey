@@ -182,9 +182,31 @@ class AlphaProfitV4Brain(DiscoveryAlphaBrain):
                 probability += min(0.012, offline.expectancy_r * 0.03)
 
         probability = self._clamp(probability, 0.10, 0.74)
-        reward_r = 1.65
-        if profile.sample_size >= int(
-            self._cfg(self.settings, "nancy_alpha_discovery_challenger_samples", 15)
+        reward_r = min(
+            1.65,
+            float(
+                getattr(
+                    self.settings,
+                    "nancy_alpha_calibrated_cold_start_reward_r",
+                    0.85,
+                )
+            ),
+        )
+        if (
+            profile.sample_size >= int(
+                self._cfg(
+                    self.settings,
+                    "nancy_alpha_discovery_challenger_samples",
+                    15,
+                )
+            )
+            and profile.executed_samples >= int(
+                self._cfg(
+                    self.settings,
+                    "nancy_alpha_discovery_challenger_min_executed_samples",
+                    3,
+                )
+            )
         ):
             reward_r = self._clamp(
                 profile.partial_r * 0.45 + profile.runner_r * 0.55,
@@ -438,6 +460,15 @@ class AlphaProfitV4ReplayTrader(DiscoveryAlphaReplayTrader):
     def _configure_engines(self, config, starting_clock=None) -> None:
         super()._configure_engines(config, starting_clock)
         self.scanner = build_v4_alpha_scanner(self.market_data, self.settings, self.alpha)
+
+        # V4 replay must evaluate freshness against simulated historical time,
+        # never the real wall clock.
+        self.scanner.composite_engine.now_provider = self.market_data.current_time
+
+        # Historical bid/ask is modeled from completed 1-minute bars, so the
+        # replay quote freshness window must tolerate that completed-bar delay.
+        self.scanner.composite_engine.freshness_thresholds["quotes"] = 90.0
+
         assert isinstance(self.alpha, AlphaProfitV4Brain)
         self.risk = AlphaProfitV4RiskManager(self.settings, self.alpha)
 

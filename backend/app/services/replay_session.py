@@ -130,6 +130,11 @@ class ReplayPracticeTrader:
         await self.stop(generate_report=False) if self.status.state == ReplaySessionState.RUNNING else None
         self._configure_engines(config)
         assert self.market_data is not None
+
+        # Preload historical data outside the scanner's per-symbol timeout.
+        # Real historical replay fails closed if Alpaca data is unavailable.
+        await self.market_data.initialize()
+
         self.status = await self.repository.create_replay_session(config)
         self.status.market_session = self.market_data.market_status()
         self.status.market_status = self.status.market_session.label
@@ -897,7 +902,13 @@ class ReplayPracticeTrader:
             chart_engine=ChartIntelligenceEngine(),
             scorer=OpportunityScorer(InformationProvenanceEngine()),
             composite_engine=CompositeOpportunityEngine(
-                freshness_thresholds=self.settings.freshness_thresholds_seconds,
+                freshness_thresholds={
+                    **self.settings.freshness_thresholds_seconds,
+                    # Replay quotes are modeled from completed 1-minute bars.
+                    # 90s prevents valid past-only bars from being treated as
+                    # stale under the 30s live-quote rule.
+                    "quotes": 90.0,
+                },
                 family_caps=self.settings.signal_family_caps,
                 now_provider=self.market_data.current_time,
             ),

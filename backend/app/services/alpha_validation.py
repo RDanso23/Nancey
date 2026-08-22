@@ -109,9 +109,16 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         calibration_assessments = 0
         calibration_passes = 0
         calibration_rejections: Counter[str] = Counter()
+        discovery_rejections: Counter[str] = Counter()
         shadow_registered = 0
         shadow_settled = 0
         shadow_dropped = 0
+
+        # Validation telemetry must capture scanner activity even when
+        # Alpha/V4 rejects a candidate before a journal entry is created.
+        # These counters are observational only and never affect trading.
+        scanner_raw_strategy_detections = 0
+        scanner_scan_ticks = 0
 
         # A new brain is created once per chronological run. It is never preloaded with
         # future replay results. Executed and shadow outcomes are learned only after they
@@ -131,11 +138,30 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
                 simulated_start = status.simulated_clock
             ticks = 0
             max_ticks = int(450 / request.tick_minutes) + 10
+            last_scanner_metrics_at = None
+
             while (
                 trader.status.state == ReplaySessionState.RUNNING
                 and ticks < max_ticks
             ):
                 await trader.tick(advance_minutes=request.tick_minutes)
+
+                # latest_snapshot is refreshed only when a real scanner pass
+                # occurs. Do not recount a stale snapshot when scanning is
+                # skipped, for example after the daily trade cap is reached.
+                scan_metrics = trader.latest_snapshot.metrics
+                scan_marker = scan_metrics.generated_at
+
+                if (
+                    scan_metrics.symbols_scanned > 0
+                    and scan_marker != last_scanner_metrics_at
+                ):
+                    scanner_raw_strategy_detections += int(
+                        scan_metrics.raw_strategy_signals
+                    )
+                    scanner_scan_ticks += 1
+                    last_scanner_metrics_at = scan_marker
+
                 ticks += 1
             if trader.status.state == ReplaySessionState.RUNNING:
                 trader.status.risk_events.append(
@@ -143,12 +169,37 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
                 )
                 await trader.emergency_halt()
 
+            day_calibration_rejections = 0
+            day_discovery_rejections = 0
             calibration_status = getattr(trader.scanner, "calibration_status", None)
             if callable(calibration_status):
                 calibration = calibration_status()
                 calibration_assessments += int(calibration.get("assessments", 0))
                 calibration_passes += int(calibration.get("passes", 0))
-                calibration_rejections.update(calibration.get("rejections_by_reason", {}))
+                day_rejections_by_reason = calibration.get(
+                    "rejections_by_reason",
+                    {},
+                )
+                calibration_rejections.update(day_rejections_by_reason)
+
+                if isinstance(day_rejections_by_reason, dict):
+                    day_calibration_rejections = sum(
+                        int(value)
+                        for value in day_rejections_by_reason.values()
+                    )
+
+                day_discovery_reasons = calibration.get(
+                    "discovery_rejections",
+                    {},
+                )
+
+                if isinstance(day_discovery_reasons, dict):
+                    discovery_rejections.update(day_discovery_reasons)
+                    day_discovery_rejections = sum(
+                        int(value)
+                        for value in day_discovery_reasons.values()
+                    )
+
                 shadow = calibration.get("shadow", {})
                 if isinstance(shadow, dict):
                     shadow_registered += int(shadow.get("registered", 0))
@@ -192,7 +243,14 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
                     ending_balance=final_status.current_equity,
                     pnl=round(final_status.current_equity - balance, 2),
                     trades=final_status.completed_trades,
-                    rejected_opportunities=final_status.rejected_opportunities,
+                    # Calibration and Discovery rejects happen before
+                    # trade journaling. Trader/journal rejects happen later,
+                    # so these stages are disjoint and may be summed.
+                    rejected_opportunities=(
+                        day_calibration_rejections
+                        + day_discovery_rejections
+                        + final_status.rejected_opportunities
+                    ),
                     market_regime=regime,
                     data_quality=day_quality,
                 )
@@ -217,6 +275,58 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
             balance,
             regime_by_date,
         )
+
+        # The journal only contains opportunities that reached the trader.
+        # Alpha/V4 may correctly reject strong base-gate candidates before
+        # journaling, so merge observational scanner/calibration telemetry
+        # into validation reporting without altering any trading decision.
+        journal_accounting = metrics.opportunity_accounting
+        calibration_rejected = sum(calibration_rejections.values())
+        discovery_rejected = sum(discovery_rejections.values())
+
+        # These represent sequential, mutually exclusive rejection stages:
+        # calibration -> Discovery/V4 -> trader/execution journal.
+        total_rejected = (
+            calibration_rejected
+            + discovery_rejected
+            + journal_accounting.composite_opportunities_rejected
+        )
+
+        telemetry_accounting = journal_accounting.model_copy(
+            update={
+                "raw_strategy_detections": max(
+                    journal_accounting.raw_strategy_detections,
+                    scanner_raw_strategy_detections,
+                ),
+                "composite_opportunities_created": max(
+                    journal_accounting.composite_opportunities_created,
+                    calibration_assessments,
+                ),
+                "composite_opportunities_evaluated": max(
+                    journal_accounting.composite_opportunities_evaluated,
+                    calibration_assessments,
+                ),
+                "composite_opportunities_rejected": total_rejected,
+            }
+        )
+
+        metrics = metrics.model_copy(
+            update={
+                "opportunity_accounting": telemetry_accounting,
+                "rejected_opportunities": (
+                    telemetry_accounting.composite_opportunities_rejected
+                ),
+            }
+        )
+
+        combined_quality.notes.append(
+            "Validation scanner telemetry observed "
+            f"{scanner_raw_strategy_detections} raw strategy detections "
+            f"across {scanner_scan_ticks} scanner ticks. "
+            "Calibration and Alpha Discovery/V4 candidates rejected before "
+            "trade journaling are included in validation opportunity accounting."
+        )
+
         if metrics.reconciliation:
             combined_quality.metrics_reconciled = metrics.reconciliation.reconciled
             combined_quality.reconciliation_error = (

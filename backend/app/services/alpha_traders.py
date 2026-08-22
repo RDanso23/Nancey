@@ -236,7 +236,13 @@ class AlphaReplayTrader(ReplayPracticeTrader):
             chart_engine=ChartIntelligenceEngine(),
             scorer=OpportunityScorer(InformationProvenanceEngine()),
             composite_engine=CompositeOpportunityEngine(
-                freshness_thresholds=self.settings.freshness_thresholds_seconds,
+                freshness_thresholds={
+                    **self.settings.freshness_thresholds_seconds,
+                    # Replay quotes are modeled from completed 1-minute bars.
+                    # 90s prevents valid past-only bars from being treated as
+                    # stale under the 30s live-quote rule.
+                    "quotes": 90.0,
+                },
                 family_caps=self.settings.signal_family_caps,
                 now_provider=self.market_data.current_time,
             ),
@@ -291,6 +297,18 @@ class AlphaReplayTrader(ReplayPracticeTrader):
             managed.current_price = quote.last
             managed.high_water_mark = max(managed.high_water_mark, quote.last)
             managed.low_water_mark = min(managed.low_water_mark, quote.last)
+
+            # Replay must track the same excursion evidence as paper trading.
+            # Discovery/V4 learns exit quality from these realized path metrics.
+            managed.max_favorable_excursion = max(
+                managed.max_favorable_excursion,
+                (managed.high_water_mark - managed.entry_price) * managed.qty,
+            )
+            managed.max_adverse_excursion = min(
+                managed.max_adverse_excursion,
+                (managed.low_water_mark - managed.entry_price) * managed.qty,
+            )
+
             plan = self.alpha.management_plan(
                 managed,
                 quote,

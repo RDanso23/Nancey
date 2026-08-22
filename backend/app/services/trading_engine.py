@@ -48,6 +48,7 @@ from app.domain.schemas import (
 )
 from app.domain.validation import BlindValidationEngine
 from app.persistence.journal import AnalyticsEngine, JournalRepository
+from app.services.alpha_profit_v4_validation import AlphaProfitV4BlindValidationEngine
 from app.services.market_clock import MarketClock
 from app.services.notifications import NotificationRouter
 from app.services.paper_session import AutonomousPaperTrader
@@ -360,7 +361,13 @@ class NancyRuntime:
         return await self.replay_session.report()
 
     async def run_historical_validation(self, request: ValidationRunRequest) -> ValidationRunResult:
-        return await self.validation.run_blind_historical(request)
+        # Each standalone blind run gets a fresh V4 brain so prior research
+        # runs cannot contaminate the new out-of-sample replay.
+        validation = AlphaProfitV4BlindValidationEngine(
+            self.settings,
+            self.repository,
+        )
+        return await validation.run_blind_historical(request)
 
     async def run_final_holdout_validation(self, request: ValidationRunRequest) -> ValidationRunResult:
         return await self.validation.run_final_holdout(request)

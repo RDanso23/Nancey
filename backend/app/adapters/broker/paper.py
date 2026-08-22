@@ -291,17 +291,27 @@ class PaperBroker(BrokerAdapter):
 
         if order.order_type == OrderType.MARKETABLE_LIMIT:
             if order.side == OrderSide.BUY:
+                # A buy limit at/above the ask is already marketable.
+                # Simulated slippage may worsen the modeled fill, but it must
+                # never force a price above the trader's limit.
+                if order.limit_price is not None and order.limit_price < quote.ask:
+                    return None
                 candidate = round(quote.ask * (1 + slippage), 2)
                 return (
-                    candidate
-                    if order.limit_price is None or candidate <= order.limit_price
-                    else None
+                    round(min(candidate, order.limit_price), 2)
+                    if order.limit_price is not None
+                    else candidate
                 )
+
+            # A sell limit at/below the bid is already marketable.
+            # Never model a fill below the trader's stated limit.
+            if order.limit_price is not None and order.limit_price > quote.bid:
+                return None
             candidate = round(quote.bid * (1 - slippage), 2)
             return (
-                candidate
-                if order.limit_price is None or candidate >= order.limit_price
-                else None
+                round(max(candidate, order.limit_price), 2)
+                if order.limit_price is not None
+                else candidate
             )
 
         if order.order_type == OrderType.LIMIT:

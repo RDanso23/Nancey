@@ -341,6 +341,20 @@ class DiscoveryAlphaBrain(ShadowLearningAlphaBrain):
         min_challenger = int(
             self._cfg(self.settings, "nancy_alpha_discovery_challenger_samples", 15)
         )
+        min_challenger_executed = int(
+            self._cfg(
+                self.settings,
+                "nancy_alpha_discovery_challenger_min_executed_samples",
+                3,
+            )
+        )
+        min_champion_executed = int(
+            self._cfg(
+                self.settings,
+                "nancy_alpha_discovery_champion_min_executed_samples",
+                10,
+            )
+        )
         min_disable = int(self._cfg(self.settings, "nancy_alpha_discovery_disable_samples", 20))
 
         state = "watch"
@@ -352,6 +366,7 @@ class DiscoveryAlphaBrain(ShadowLearningAlphaBrain):
             state = "disabled"
         elif (
             n >= min_champion
+            and stats.executed_samples >= min_champion_executed
             and stats.expectancy_r >= 0.05
             and stats.profit_factor >= 1.20
             and lower >= 0.38
@@ -361,6 +376,7 @@ class DiscoveryAlphaBrain(ShadowLearningAlphaBrain):
             state = "champion"
         elif (
             n >= min_challenger
+            and stats.executed_samples >= min_challenger_executed
             and stats.expectancy_r >= 0.015
             and stats.profit_factor >= 1.05
             and lower >= 0.33
@@ -440,9 +456,31 @@ class DiscoveryAlphaBrain(ShadowLearningAlphaBrain):
             p -= 0.15
         p = self._clamp(p, 0.10, 0.72)
 
-        reward_r = 1.65
-        if profile.sample_size >= int(
-            self._cfg(self.settings, "nancy_alpha_discovery_challenger_samples", 15)
+        reward_r = min(
+            1.65,
+            float(
+                getattr(
+                    self.settings,
+                    "nancy_alpha_calibrated_cold_start_reward_r",
+                    0.85,
+                )
+            ),
+        )
+        if (
+            profile.sample_size >= int(
+                self._cfg(
+                    self.settings,
+                    "nancy_alpha_discovery_challenger_samples",
+                    15,
+                )
+            )
+            and profile.executed_samples >= int(
+                self._cfg(
+                    self.settings,
+                    "nancy_alpha_discovery_challenger_min_executed_samples",
+                    3,
+                )
+            )
         ):
             reward_r = self._clamp(profile.partial_r * 0.45 + profile.runner_r * 0.55, 1.2, 2.5)
         expected_r = p * reward_r - (1.0 - p) - float(assessment.transaction_cost_r)
@@ -523,7 +561,18 @@ class DiscoveryAlphaBrain(ShadowLearningAlphaBrain):
         min_challenger = int(
             self._cfg(self.settings, "nancy_alpha_discovery_challenger_samples", 15)
         )
-        if profile.sample_size < min_challenger or profile.state == "disabled":
+        min_executed = int(
+            self._cfg(
+                self.settings,
+                "nancy_alpha_discovery_challenger_min_executed_samples",
+                3,
+            )
+        )
+        if (
+            profile.sample_size < min_challenger
+            or profile.executed_samples < min_executed
+            or profile.state == "disabled"
+        ):
             return plan
 
         risk = max(abs(managed.entry_price - managed.initial_stop_price), managed.entry_price * 0.01)
@@ -758,6 +807,105 @@ class DiscoveryAlphaMarketScanner(CalibratedAlphaMarketScanner):
                 "Alpha Discovery disabled statistically negative setup family",
             )
 
+        # -----------------------------------------------------
+        # Executed-evidence bootstrap lane
+        # -----------------------------------------------------
+        # This lane cannot bypass calibration, because this method
+        # runs only after the parent Alpha calibration gate passes.
+        #
+        # It also cannot bypass a DISABLED profile above.
+        # Its sole purpose is to prevent WATCH setups from being
+        # permanently unable to collect the executed samples required
+        # to become challengers.
+        bootstrap_eligible = False
+
+        if (
+            profile.state == "watch"
+            and bool(
+                getattr(
+                    self.settings,
+                    "nancy_alpha_discovery_bootstrap_enabled",
+                    True,
+                )
+            )
+        ):
+            bootstrap_max_executed = int(
+                getattr(
+                    self.settings,
+                    "nancy_alpha_discovery_bootstrap_max_executed_samples",
+                    3,
+                )
+            )
+
+            now = self.market_data.current_time()
+            bootstrap_day = now.date()
+
+            if getattr(self, "_bootstrap_authorization_day", None) != bootstrap_day:
+                self._bootstrap_authorization_day = bootstrap_day
+                self._bootstrap_authorized_symbols = set()
+
+            authorized = getattr(
+                self,
+                "_bootstrap_authorized_symbols",
+                set(),
+            )
+
+            max_daily = int(
+                getattr(
+                    self.settings,
+                    "nancy_alpha_discovery_bootstrap_max_authorizations_per_day",
+                    1,
+                )
+            )
+
+            already_authorized = opportunity.symbol in authorized
+            slot_available = len(authorized) < max_daily
+
+            bootstrap_eligible = bool(
+                profile.executed_samples < bootstrap_max_executed
+                and opportunity.score
+                >= int(
+                    getattr(
+                        self.settings,
+                        "nancy_alpha_discovery_bootstrap_min_score",
+                        92,
+                    )
+                )
+                and opportunity.independent_confirmation_count
+                >= int(
+                    getattr(
+                        self.settings,
+                        "nancy_alpha_discovery_bootstrap_min_confirmations",
+                        3,
+                    )
+                )
+                and win_probability
+                >= float(
+                    getattr(
+                        self.settings,
+                        "nancy_alpha_discovery_bootstrap_min_win_probability",
+                        0.455,
+                    )
+                )
+                and expected_r
+                >= float(
+                    getattr(
+                        self.settings,
+                        "nancy_alpha_discovery_bootstrap_min_expected_value_r",
+                        0.10,
+                    )
+                )
+                and opportunity.risk_meter
+                <= int(
+                    getattr(
+                        self.settings,
+                        "nancy_alpha_discovery_bootstrap_max_risk_meter",
+                        25,
+                    )
+                )
+                and (already_authorized or slot_available)
+            )
+
         if profile.state == "champion":
             min_p, min_ev = 0.455, 0.10
         elif profile.state == "challenger":
@@ -765,20 +913,23 @@ class DiscoveryAlphaMarketScanner(CalibratedAlphaMarketScanner):
         else:
             min_p, min_ev = 0.50, 0.18
             if (
-                opportunity.score < 90
-                or opportunity.independent_confirmation_count < 3
+                (
+                    opportunity.score < 90
+                    or opportunity.independent_confirmation_count < 3
+                )
+                and not bootstrap_eligible
             ):
                 return self._discovery_reject(
                     opportunity,
                     "Alpha Discovery watch setup reserved for high-evidence exploration",
                 )
 
-        if win_probability < min_p:
+        if win_probability < min_p and not bootstrap_eligible:
             return self._discovery_reject(
                 opportunity,
                 f"Alpha Discovery {profile.state} probability below promotion threshold",
             )
-        if expected_r < min_ev:
+        if expected_r < min_ev and not bootstrap_eligible:
             return self._discovery_reject(
                 opportunity,
                 f"Alpha Discovery {profile.state} after-cost EV below promotion threshold",
@@ -790,6 +941,35 @@ class DiscoveryAlphaMarketScanner(CalibratedAlphaMarketScanner):
             win_probability,
             expected_r,
         )
+        if bootstrap_eligible:
+            fraction = min(
+                fraction,
+                float(
+                    getattr(
+                        self.settings,
+                        "nancy_alpha_discovery_bootstrap_position_fraction",
+                        0.08,
+                    )
+                ),
+            )
+
+            # Bootstrap trades never receive High-Conviction authority.
+            opportunity.high_conviction_candidate = False
+
+            authorized = getattr(
+                self,
+                "_bootstrap_authorized_symbols",
+                set(),
+            )
+            authorized.add(opportunity.symbol)
+            self._bootstrap_authorized_symbols = authorized
+
+            opportunity.approval_reasons.append(
+                "cold_start_exploration: calibration passed; "
+                f"executed_samples={profile.executed_samples}; "
+                f"bootstrap size cap={fraction:.0%}"
+            )
+
         opportunity.proposed_position_size = fraction
         opportunity.approval_reasons.append(
             f"Alpha Discovery {profile.state}: size cap {fraction:.0%}, "
@@ -803,7 +983,17 @@ class DiscoveryAlphaMarketScanner(CalibratedAlphaMarketScanner):
                 15,
             )
         )
-        if profile.sample_size >= min_challenger:
+        min_executed = int(
+            self.discovery_alpha._cfg(
+                self.settings,
+                "nancy_alpha_discovery_challenger_min_executed_samples",
+                3,
+            )
+        )
+        if (
+            profile.sample_size >= min_challenger
+            and profile.executed_samples >= min_executed
+        ):
             entry = float(assessment.entry_price)
             original_risk = max(entry - float(assessment.stop_price), entry * 0.005)
             learned_stop = entry - original_risk * profile.stop_fraction_r
@@ -822,10 +1012,18 @@ class DiscoveryAlphaMarketScanner(CalibratedAlphaMarketScanner):
             state_bonus + profile.rank_score + expected_r * 100.0 + opportunity.score
         )
         assessment.allowed = True
-        assessment.reason = (
-            f"Alpha Discovery {profile.state} passed after-cost probability, "
-            "exit, and sizing intelligence"
-        )
+
+        if bootstrap_eligible:
+            assessment.reason = (
+                "Alpha Discovery cold_start_exploration passed calibration "
+                "with reduced-risk executed-evidence authority"
+            )
+        else:
+            assessment.reason = (
+                f"Alpha Discovery {profile.state} passed after-cost probability, "
+                "exit, and sizing intelligence"
+            )
+
         self.alpha.last_assessments[opportunity.symbol] = assessment
         return True
 
@@ -1122,7 +1320,13 @@ class DiscoveryAlphaReplayTrader(CalibratedAlphaReplayTrader):
             chart_engine=ChartIntelligenceEngine(),
             scorer=OpportunityScorer(InformationProvenanceEngine()),
             composite_engine=CompositeOpportunityEngine(
-                freshness_thresholds=self.settings.freshness_thresholds_seconds,
+                freshness_thresholds={
+                    **self.settings.freshness_thresholds_seconds,
+                    # Replay quotes are modeled from completed 1-minute bars.
+                    # 90s prevents valid past-only bars from being treated as
+                    # stale under the 30s live-quote rule.
+                    "quotes": 90.0,
+                },
                 family_caps=self.settings.signal_family_caps,
                 now_provider=self.market_data.current_time,
             ),

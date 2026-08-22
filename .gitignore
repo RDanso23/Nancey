@@ -16,3 +16,14 @@ out/
 dist/
 coverage/
 .turbo/
+
+# Local secrets/runtime
+.env
+nancy.db
+*.db
+.venv/
+node_modules/
+.next/
+__pycache__/
+*.pyc
+.DS_Store

@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(".env", ".env.example"),
+        env_file=(".env.example", ".env"),
         env_prefix="",
         case_sensitive=False,
         extra="ignore",
@@ -86,6 +86,9 @@ class Settings(BaseSettings):
     nancy_alpha_calibrated_min_win_probability: float = 0.435
     nancy_alpha_calibrated_min_expected_value_r: float = 0.10
     nancy_alpha_calibrated_effective_reward_r: float = 1.65
+    # Unproven/watch setups may not assume the full learned payoff profile.
+    # Increase reward expectations only after actual evidence exists.
+    nancy_alpha_calibrated_cold_start_reward_r: float = 0.85
     nancy_alpha_calibrated_learning_prior_strength: float = 6.0
     nancy_alpha_cold_start_min_score: int = 84
     nancy_alpha_cold_start_min_relative_strength_5m: float = 0.0005
@@ -120,6 +123,27 @@ class Settings(BaseSettings):
     # trades remain stronger evidence than shadow observations, and the live gate is separate.
     nancy_alpha_discovery_champion_samples: int = 40
     nancy_alpha_discovery_challenger_samples: int = 15
+
+    # Shadow observations may teach ranking, but cannot independently
+    # promote learned reward/exit authority.
+    nancy_alpha_discovery_challenger_min_executed_samples: int = 3
+    nancy_alpha_discovery_champion_min_executed_samples: int = 10
+
+    # Executed-evidence bootstrap lane.
+    #
+    # Calibration and negative-shadow circuit breakers remain authoritative.
+    # Only exceptional WATCH setups that already passed calibration may use
+    # this reduced-risk lane to collect the first few executed observations.
+    nancy_alpha_discovery_bootstrap_enabled: bool = True
+    nancy_alpha_discovery_bootstrap_max_executed_samples: int = 3
+    nancy_alpha_discovery_bootstrap_max_authorizations_per_day: int = 1
+    nancy_alpha_discovery_bootstrap_min_score: int = 92
+    nancy_alpha_discovery_bootstrap_min_confirmations: int = 3
+    nancy_alpha_discovery_bootstrap_min_win_probability: float = 0.455
+    nancy_alpha_discovery_bootstrap_min_expected_value_r: float = 0.10
+    nancy_alpha_discovery_bootstrap_max_risk_meter: int = 25
+    nancy_alpha_discovery_bootstrap_position_fraction: float = 0.08
+
     nancy_alpha_discovery_disable_samples: int = 20
     nancy_alpha_promotion_min_executed_trades: int = 100
     nancy_alpha_promotion_min_profit_factor: float = 1.25

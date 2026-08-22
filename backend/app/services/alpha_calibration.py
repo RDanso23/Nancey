@@ -366,14 +366,6 @@ class CalibratedAlphaMarketScanner(AlphaMarketScanner):
             p += self._clamp(shadow_setup.expectancy_r, -0.5, 0.5) * 0.04
 
         p = self._clamp(p, 0.10, 0.72)
-        effective_reward_r = self.settings.nancy_alpha_calibrated_effective_reward_r
-        expected_r = (
-            p * effective_reward_r
-            - (1.0 - p)
-            - float(assessment.transaction_cost_r)
-        )
-        assessment.win_probability = round(p, 4)
-        assessment.expected_value_r = round(expected_r, 4)
 
         has_shadow_evidence = bool(
             (shadow_setup and shadow_setup.sample_size >= shadow_min)
@@ -384,6 +376,27 @@ class CalibratedAlphaMarketScanner(AlphaMarketScanner):
             and (strategy is None or strategy.sample_size < 4)
             and not has_shadow_evidence
         )
+
+        effective_reward_r = self.settings.nancy_alpha_calibrated_effective_reward_r
+        if cold_start and not has_verified_catalyst:
+            effective_reward_r = min(
+                effective_reward_r,
+                float(
+                    getattr(
+                        self.settings,
+                        "nancy_alpha_calibrated_cold_start_reward_r",
+                        0.85,
+                    )
+                ),
+            )
+
+        expected_r = (
+            p * effective_reward_r
+            - (1.0 - p)
+            - float(assessment.transaction_cost_r)
+        )
+        assessment.win_probability = round(p, 4)
+        assessment.expected_value_r = round(expected_r, 4)
         if cold_start and not has_verified_catalyst:
             if opportunity.score < self.settings.nancy_alpha_cold_start_min_score:
                 return self._reject(
