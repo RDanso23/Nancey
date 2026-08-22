@@ -1,0 +1,52 @@
+name: August 17-21 2026 Replay
+
+on:
+  push:
+    branches:
+      - sim/aug17-21-2026
+  workflow_dispatch:
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+      NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
+      NANCY_REPLAY_ALPACA_FEED: iex
+      NANCY_REPLAY_MODELED_SPREAD_BPS: '10'
+      NANCY_TRADING_MODE: paper
+      NANCY_LIVE_TRADING_ENABLED: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install backend
+        run: python -m pip install -e '.[dev]'
+      - name: Verify paper-only credentials
+        run: |
+          test -n "$ALPACA_PAPER_API_KEY"
+          test -n "$ALPACA_PAPER_SECRET_KEY"
+          test "$NANCY_LIVE_TRADING_ENABLED" = 'false'
+      - name: Initialize replay database
+        run: |
+          rm -f nancy.db
+          python - <<'PY'
+          import asyncio
+          from app.persistence.database import engine
+          from app.persistence.models import Base
+          async def main():
+              async with engine.begin() as connection:
+                  await connection.run_sync(Base.metadata.create_all)
+          asyncio.run(main())
+          PY
+      - name: Run August 17-21 2026 replay
+        run: python ../scripts/run_aug17_21_2026_replay.py
