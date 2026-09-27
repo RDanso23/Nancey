@@ -1,4 +1,5 @@
 import pytest
+
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
@@ -201,3 +202,4 @@ async def test_daily_loss_halt_cannot_resume_without_manual_recovery():
 
     assert resumed.state == "halted"
     assert resumed.last_action == "resume_blocked"
+

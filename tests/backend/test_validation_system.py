@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+
 from app.config import Settings
 from app.domain.enums import (
     JournalDecision,
@@ -303,3 +304,4 @@ def test_data_quality_failure_marks_invalid():
     report = DataQualityAuditor().combine([DataQualityReport(future_leakage_events=1)])
 
     assert report.invalid is True
+

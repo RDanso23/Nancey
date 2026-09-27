@@ -74,6 +74,7 @@ def add_outcomes(
     outcome_r: float,
     mfe_r: float,
     mae_r: float,
+    executed: bool = False,
 ) -> None:
     for _ in range(count):
         brain._record_discovery(
@@ -82,12 +83,12 @@ def add_outcomes(
             outcome_r=outcome_r,
             mfe_r=mfe_r,
             mae_r=mae_r,
-            weight=1.0,
-            executed=False,
+            weight=4.0 if executed else 1.0,
+            executed=executed,
         )
 
 
-def test_profitable_deep_setup_promotes_to_champion() -> None:
+def test_profitable_deep_setup_promotes_to_champion_with_executed_evidence() -> None:
     brain = DiscoveryAlphaBrain(Settings())
     add_outcomes(
         brain,
@@ -98,14 +99,44 @@ def test_profitable_deep_setup_promotes_to_champion() -> None:
         mfe_r=1.8,
         mae_r=-0.35,
     )
+    add_outcomes(
+        brain,
+        fingerprint="winner",
+        strategy="breakout",
+        count=10,
+        outcome_r=0.22,
+        mfe_r=1.8,
+        mae_r=-0.35,
+        executed=True,
+    )
 
     profile = brain.profile_for("winner", "breakout")
 
     assert profile.state == "champion"
+    assert profile.executed_samples >= 10
     assert profile.expectancy_r > 0
     assert profile.profit_factor > 1.2
     assert profile.partial_r < profile.runner_r
     assert 0.55 <= profile.stop_fraction_r <= 1.0
+
+
+def test_shadow_only_profitable_setup_cannot_promote_to_champion() -> None:
+    brain = DiscoveryAlphaBrain(Settings())
+    add_outcomes(
+        brain,
+        fingerprint="shadow-winner",
+        strategy="breakout",
+        count=60,
+        outcome_r=0.30,
+        mfe_r=2.0,
+        mae_r=-0.25,
+    )
+
+    profile = brain.profile_for("shadow-winner", "breakout")
+
+    assert profile.executed_samples == 0
+    assert profile.shadow_samples == 60
+    assert profile.state == "watch"
 
 
 def test_mature_negative_setup_is_disabled() -> None:

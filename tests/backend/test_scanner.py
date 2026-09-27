@@ -1,4 +1,5 @@
 import pytest
+
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
 from app.domain.risk import RiskManager
@@ -18,3 +19,4 @@ async def test_scanner_returns_structured_opportunities():
     assert opportunities
     assert opportunities == sorted(opportunities, key=lambda item: item.score, reverse=True)
     assert all(item.provenance.possible_mnpi is False for item in opportunities)
+

@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+
 from app.adapters.market_data.replay import HistoricalReplayProvider
 from app.config import Settings
 from app.domain.enums import (
@@ -546,3 +547,4 @@ async def test_options_without_historical_contract_data_are_marked_unavailable()
 
     assert engine.status.trades_today == 0
     assert DecisionReasonCode.HISTORICAL_OPTIONS_UNAVAILABLE in repository.replay_entries[-1].rejection_reason_codes
+
