@@ -1,0 +1,201 @@
+name: Realtime Paper Smoke
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  realtime-paper-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+      NANCY_TRADING_MODE: paper
+      NANCY_LIVE_TRADING_ENABLED: "false"
+      NANCY_REALTIME_EVENT_BRAIN_ENABLED: "true"
+      NANCY_REALTIME_MARKET_DATA_FEED: iex
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend
+        run: python -m pip install -e '.[dev]'
+
+      - name: Verify paper account and actual Alpaca market data
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+          from datetime import UTC, datetime
+
+          import httpx
+
+          KEY = os.environ["ALPACA_PAPER_API_KEY"]
+          SECRET = os.environ["ALPACA_PAPER_SECRET_KEY"]
+          headers = {
+              "APCA-API-KEY-ID": KEY,
+              "APCA-API-SECRET-KEY": SECRET,
+          }
+
+          async def main():
+              async with httpx.AsyncClient(timeout=15) as client:
+                  account = await client.get(
+                      "https://paper-api.alpaca.markets/v2/account",
+                      headers=headers,
+                  )
+                  account.raise_for_status()
+                  account_payload = account.json()
+                  if str(account_payload.get("status", "")).upper() != "ACTIVE":
+                      raise RuntimeError("Alpaca paper account is not ACTIVE")
+
+                  quotes = await client.get(
+                      "https://data.alpaca.markets/v2/stocks/quotes/latest",
+                      params={"symbols": "SPY,AAPL,NVDA", "feed": "iex"},
+                      headers=headers,
+                  )
+                  quotes.raise_for_status()
+                  quote_payload = quotes.json().get("quotes") or {}
+                  missing = [s for s in ("SPY", "AAPL", "NVDA") if s not in quote_payload]
+                  if missing:
+                      raise RuntimeError(f"Missing real Alpaca latest quotes: {missing}")
+
+                  bars = await client.get(
+                      "https://data.alpaca.markets/v2/stocks/bars/latest",
+                      params={"symbols": "SPY,AAPL,NVDA", "feed": "iex"},
+                      headers=headers,
+                  )
+                  bars.raise_for_status()
+                  bar_payload = bars.json().get("bars") or {}
+                  missing_bars = [s for s in ("SPY", "AAPL", "NVDA") if s not in bar_payload]
+                  if missing_bars:
+                      raise RuntimeError(f"Missing actual Alpaca latest bars: {missing_bars}")
+
+                  timestamps = [
+                      item.get("t")
+                      for item in quote_payload.values()
+                      if isinstance(item, dict) and item.get("t")
+                  ]
+                  print(
+                      "REAL_DATA_OK",
+                      {
+                          "paper_account_status": account_payload.get("status"),
+                          "symbols": sorted(quote_payload),
+                          "latest_quote_timestamps": timestamps,
+                          "checked_at": datetime.now(tz=UTC).isoformat(),
+                      },
+                  )
+
+          asyncio.run(main())
+          PY
+
+      - name: Verify real-time Alpaca WebSocket authentication and subscription
+        run: |
+          python - <<'PY'
+          import asyncio
+          import json
+          import os
+
+          import websockets
+
+          KEY = os.environ["ALPACA_PAPER_API_KEY"]
+          SECRET = os.environ["ALPACA_PAPER_SECRET_KEY"]
+          URL = "wss://stream.data.alpaca.markets/v2/iex"
+
+          async def recv_json(ws, timeout=15):
+              raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
+              return json.loads(raw)
+
+          async def main():
+              async with websockets.connect(URL, open_timeout=15, close_timeout=5) as ws:
+                  connected = await recv_json(ws)
+                  await ws.send(json.dumps({"action": "auth", "key": KEY, "secret": SECRET}))
+                  authenticated = await recv_json(ws)
+                  auth_messages = authenticated if isinstance(authenticated, list) else [authenticated]
+                  if not any(
+                      msg.get("T") == "success" and msg.get("msg") == "authenticated"
+                      for msg in auth_messages
+                      if isinstance(msg, dict)
+                  ):
+                      raise RuntimeError(f"WebSocket authentication failed: {authenticated}")
+
+                  await ws.send(
+                      json.dumps(
+                          {
+                              "action": "subscribe",
+                              "trades": ["SPY", "AAPL", "NVDA"],
+                              "quotes": ["SPY", "AAPL", "NVDA"],
+                              "bars": ["SPY", "AAPL", "NVDA"],
+                          }
+                      )
+                  )
+                  subscription = await recv_json(ws)
+                  sub_messages = subscription if isinstance(subscription, list) else [subscription]
+                  subscribed = next(
+                      (
+                          msg
+                          for msg in sub_messages
+                          if isinstance(msg, dict) and msg.get("T") == "subscription"
+                      ),
+                      None,
+                  )
+                  if not subscribed:
+                      raise RuntimeError(f"WebSocket subscription failed: {subscription}")
+
+                  expected = {"SPY", "AAPL", "NVDA"}
+                  for field in ("trades", "quotes", "bars"):
+                      got = set(subscribed.get(field) or [])
+                      if not expected.issubset(got):
+                          raise RuntimeError(f"Missing {field} subscriptions: {expected - got}")
+
+                  events = []
+                  try:
+                      while len(events) < 3:
+                          message = await recv_json(ws, timeout=5)
+                          batch = message if isinstance(message, list) else [message]
+                          events.extend(
+                              msg for msg in batch
+                              if isinstance(msg, dict) and msg.get("T") in {"t", "q", "b"}
+                          )
+                  except TimeoutError:
+                      pass
+                  except asyncio.TimeoutError:
+                      pass
+
+                  print(
+                      "REALTIME_STREAM_OK",
+                      {
+                          "connected": connected,
+                          "subscription": subscribed,
+                          "market_events_received": len(events),
+                          "note": (
+                              "A zero event count is acceptable while the U.S. equities market is closed; "
+                              "authentication and active subscriptions are still verified."
+                          ),
+                      },
+                  )
+
+          asyncio.run(main())
+          PY
+
+      - name: Verify Nancy stays paper-only
+        run: |
+          python - <<'PY'
+          from app.config import Settings
+
+          settings = Settings()
+          assert settings.nancy_trading_mode == "paper"
+          assert settings.nancy_live_trading_enabled is False
+          assert settings.is_paper_configured is True
+          print("PAPER_SAFETY_OK")
+          PY

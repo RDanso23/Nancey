@@ -118,7 +118,10 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
         # Alpha/V4 rejects a candidate before a journal entry is created.
         # These counters are observational only and never affect trading.
         scanner_raw_strategy_detections = 0
+        scanner_composite_opportunities_created = 0
         scanner_scan_ticks = 0
+        scanner_symbol_timeouts = 0
+        scanner_symbol_failures = 0
 
         # A new brain is created once per chronological run. It is never preloaded with
         # future replay results. Executed and shadow outcomes are learned only after they
@@ -158,6 +161,19 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
                 ):
                     scanner_raw_strategy_detections += int(
                         scan_metrics.raw_strategy_signals
+                    )
+                    scanner_composite_opportunities_created += int(
+                        getattr(
+                            trader.scanner,
+                            "last_composites_created",
+                            scan_metrics.qualified_symbols,
+                        )
+                    )
+                    scanner_symbol_timeouts += len(
+                        getattr(trader.scanner, "last_scan_timeouts", [])
+                    )
+                    scanner_symbol_failures += len(
+                        getattr(trader.scanner, "last_scan_failures", [])
                     )
                     scanner_scan_ticks += 1
                     last_scanner_metrics_at = scan_marker
@@ -300,7 +316,7 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
                 ),
                 "composite_opportunities_created": max(
                     journal_accounting.composite_opportunities_created,
-                    calibration_assessments,
+                    scanner_composite_opportunities_created,
                 ),
                 "composite_opportunities_evaluated": max(
                     journal_accounting.composite_opportunities_evaluated,
@@ -321,8 +337,11 @@ class AlphaBlindValidationEngine(BlindValidationEngine):
 
         combined_quality.notes.append(
             "Validation scanner telemetry observed "
-            f"{scanner_raw_strategy_detections} raw strategy detections "
+            f"{scanner_raw_strategy_detections} raw strategy detections and "
+            f"{scanner_composite_opportunities_created} composite opportunities "
             f"across {scanner_scan_ticks} scanner ticks. "
+            f"Per-symbol analysis recorded {scanner_symbol_timeouts} timeouts and "
+            f"{scanner_symbol_failures} isolated failures. "
             "Calibration and Alpha Discovery/V4 candidates rejected before "
             "trade journaling are included in validation opportunity accounting."
         )

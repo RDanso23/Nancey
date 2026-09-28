@@ -126,5 +126,22 @@ jobs:
                   + json.dumps(payload, sort_keys=True)
               )
 
+              if result.data_quality.invalid or not result.data_quality.metrics_reconciled:
+                  from app.domain.performance import completed_trade_ledger
+                  entries = await JournalRepository().list_replay_journal(limit=100000)
+                  by_day = {}
+                  for entry in completed_trade_ledger(entries):
+                      day = entry.opened_at.date().isoformat()
+                      by_day[day] = by_day.get(day, 0.0) + entry.net_pnl
+                  for day in result.daily_results:
+                      key = day.replay_date.isoformat()
+                      if abs(by_day.get(key, 0.0) - day.pnl) > 0.011:
+                          print("ACCOUNTING_DAY=" + json.dumps({"day": key, "broker_pnl": day.pnl, "ledger_pnl": by_day.get(key, 0.0)}))
+                          for entry in entries:
+                              if entry.timestamp.date().isoformat() == key and entry.actual_fill:
+                                  print("ACCOUNTING_TRADE=" + json.dumps({"ticker": entry.ticker, "decision": entry.decision.value, "fill": entry.actual_fill, "exit": entry.exit, "management": entry.management_actions, "pnl": entry.realized_pnl}, default=str))
+                  raise RuntimeError("Historical validation failed data-quality/accounting checks")
+
           asyncio.run(main())
           PY
+

@@ -131,7 +131,7 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
                 await self._evaluate_event(event)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - one event must not kill the event brain
+            except Exception as exc:
                 decision = self._decision_payload(
                     event,
                     action="rejected",
@@ -186,9 +186,9 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
                 self.paper_session.status.trades_today,
             )
             scanner = self.paper_session.scanner
-            raw = await scanner._analyze_symbol(symbol, risk_snapshot.score)  # noqa: SLF001
+            raw = await scanner._analyze_symbol(symbol, risk_snapshot.score)
             composites, _ = scanner.composite_engine.aggregate(raw)
-            composites = [item for item in composites if scanner._profit_quality_pass(item)]  # noqa: SLF001
+            composites = [item for item in composites if scanner._profit_quality_pass(item)]
             composites.sort(key=lambda item: item.score, reverse=True)
 
             if not composites:
@@ -203,7 +203,7 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
 
             rejection_reasons: list[str] = []
             for opportunity in composites:
-                result = await self.paper_session._consider_entry(opportunity)  # noqa: SLF001
+                result = await self.paper_session._consider_entry(opportunity)
                 decision = self._decision_payload(
                     event,
                     action=str(result.get("action") or "rejected"),
@@ -466,3 +466,4 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
+

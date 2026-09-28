@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from app.config import Settings
@@ -15,6 +16,7 @@ def opportunity(
 ) -> CompositeOpportunity:
     quote = Quote(
         symbol="NVDA",
+        timestamp=datetime(2026, 8, 19, 14, 0, tzinfo=UTC),
         bid=99.98,
         ask=100.02,
         last=100.0,
@@ -93,8 +95,8 @@ def test_calibrated_cold_start_rejects_barely_qualified_relative_strength() -> N
 
 
 def test_calibrated_cold_start_allows_strong_edge_without_raising_risk() -> None:
-    scanner = scanner_with_feature(relative_5m=0.003, relative_15m=0.006)
-    candidate = opportunity(score=88, execution_score=90, confirmations=4)
+    scanner = scanner_with_feature(relative_5m=0.010, relative_15m=0.015, volume_accel=2.0)
+    candidate = opportunity(score=98, execution_score=98, confirmations=5)
 
     assert scanner._profit_quality_pass(candidate) is True
     assessment = scanner.alpha.last_assessments["NVDA"]
@@ -153,3 +155,13 @@ def test_late_low_volatility_setup_gets_probability_penalties() -> None:
     calibrated = scanner.alpha.last_assessments["NVDA"]
     assert calibrated.win_probability < 0.50
     assert scanner.calibration_assessments == 1
+
+
+
+def test_cold_start_rejects_negative_after_cost_expectancy() -> None:
+    scanner = scanner_with_feature(relative_5m=0.003, relative_15m=0.006)
+    candidate = opportunity(score=88, execution_score=90, confirmations=4)
+    assert scanner._profit_quality_pass(candidate) is False
+    assessment = scanner.alpha.last_assessments["NVDA"]
+    assert assessment.expected_value_r < scanner.settings.nancy_alpha_calibrated_min_expected_value_r
+    assert assessment.reason == "calibrated net expected value below threshold"

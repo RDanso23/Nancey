@@ -187,6 +187,8 @@ class AlphaPaperTrader(AutonomousPaperTrader):
         reason: str,
     ) -> PositionManagementDecision:
         decision = await super()._exit_position(managed, reason)
+        if decision.action != "exit":
+            return decision
         self._entry_cooldowns[managed.symbol] = utc_now()
         journal = await self._load_journal(managed.journal_id)
         if journal:
@@ -349,8 +351,11 @@ class AlphaReplayTrader(ReplayPracticeTrader):
         reason: str,
     ) -> PositionManagementDecision:
         decision = await super()._exit_position(managed, reason)
+        if decision.action != "exit":
+            return decision
         self._entry_cooldowns[managed.symbol] = self.status.simulated_clock or utc_now()
         journal = await self._load_journal(managed.journal_id)
         if journal:
             self.alpha.record_trade(journal)
         return decision
+

@@ -48,6 +48,12 @@ class MarketScanner:
         self.settings = settings or provider_settings or Settings()
         self.latest_snapshot = ScannerSnapshot()
 
+        # Observability only. These counters never participate in scoring,
+        # risk, sizing, approval, or execution decisions.
+        self.last_composites_created = 0
+        self.last_scan_timeouts: list[str] = []
+        self.last_scan_failures: list[str] = []
+
     async def scan(
         self,
         account: AccountSnapshot,
@@ -67,6 +73,7 @@ class MarketScanner:
     ) -> ScannerSnapshot:
         raw_opportunities, symbols_scanned = await self.scan_raw(account, positions, risk_meter, limit)
         composites, metrics = self.composite_engine.aggregate(raw_opportunities)
+        self.last_composites_created = len(composites)
         composites = [item for item in composites if self._profit_quality_pass(item)]
         metrics.symbols_scanned = symbols_scanned
         metrics.qualified_symbols = len(composites)
@@ -120,6 +127,12 @@ class MarketScanner:
     ) -> tuple[list[Opportunity], int]:
         del account, positions
         symbols = (await self.market_data.list_tradable_symbols())[:limit]
+
+        # Reset per-scan observability before any symbol work begins.
+        self.last_scan_timeouts = []
+        self.last_scan_failures = []
+        self.last_composites_created = 0
+
         if not symbols:
             return [], 0
 
@@ -137,8 +150,12 @@ class MarketScanner:
                             quote=preloaded_quotes.get(symbol),
                         )
                 except TimeoutError:
+                    self.last_scan_timeouts.append(symbol)
                     per_symbol[index] = []
-                except Exception:  # noqa: BLE001 - isolate one bad symbol from the full scan
+                except Exception as exc:  # noqa: BLE001 - isolate one bad symbol from the full scan
+                    # Keep only exception type, not message/payload, so telemetry
+                    # cannot accidentally leak provider responses or credentials.
+                    self.last_scan_failures.append(f"{symbol}:{type(exc).__name__}")
                     per_symbol[index] = []
 
         async with asyncio.TaskGroup() as task_group:

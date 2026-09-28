@@ -1,6 +1,7 @@
 import pytest
-from app.main import app
 from httpx import ASGITransport, AsyncClient
+
+from app.main import app
 
 
 @pytest.mark.asyncio
@@ -100,3 +101,4 @@ async def test_validation_api_records_blind_run_without_unlocking_live():
     assert readiness.status_code == 200
     assert readiness.json()["status"] != "LIVE VALIDATION READY"
     assert readiness.json()["live_gate_still_required"] is True
+
