@@ -71,20 +71,15 @@ jobs:
                       raise RuntimeError(f"Missing real Alpaca latest quotes: {missing}")
 
                   bars = await client.get(
-                      "https://data.alpaca.markets/v2/stocks/bars",
-                      params={
-                          "symbols": "SPY,AAPL,NVDA",
-                          "timeframe": "1Min",
-                          "limit": 3,
-                          "feed": "iex",
-                          "sort": "desc",
-                      },
+                      "https://data.alpaca.markets/v2/stocks/bars/latest",
+                      params={"symbols": "SPY,AAPL,NVDA", "feed": "iex"},
                       headers=headers,
                   )
                   bars.raise_for_status()
                   bar_payload = bars.json().get("bars") or {}
-                  if not any(bar_payload.get(s) for s in ("SPY", "AAPL", "NVDA")):
-                      raise RuntimeError("No actual Alpaca IEX bars returned")
+                  missing_bars = [s for s in ("SPY", "AAPL", "NVDA") if s not in bar_payload]
+                  if missing_bars:
+                      raise RuntimeError(f"Missing actual Alpaca latest bars: {missing_bars}")
 
                   timestamps = [
                       item.get("t")
