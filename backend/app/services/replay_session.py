@@ -725,8 +725,24 @@ class ReplayPracticeTrader:
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=managed.qty, order_type=OrderType.MARKET)
         )
-        exit_price = order.filled_avg_price or managed.current_price
+        if order.filled_qty <= 0 or order.filled_avg_price is None:
+            managed.last_action = "exit_rejected"
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            return PositionManagementDecision(
+                symbol=managed.symbol, action="exit_rejected",
+                reason=order.rejection_reason or "Exit order did not fill", order=order,
+            )
+        exit_price = order.filled_avg_price
         realized = (exit_price - managed.entry_price) * order.filled_qty
+        if order.filled_qty < managed.qty:
+            managed.qty -= order.filled_qty
+            managed.last_action = "partial_exit"
+            await self._append_management_action(managed, "partial_exit", reason, order, realized)
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            return PositionManagementDecision(
+                symbol=managed.symbol, action="partial_exit", reason=reason,
+                qty=order.filled_qty, order=order, price=exit_price,
+            )
         managed.current_price = exit_price
         managed.last_action = reason
         journal = await self._load_journal(managed.journal_id)
@@ -995,3 +1011,4 @@ class ReplayPracticeTrader:
             self.status.broker_state = self.broker.snapshot_state()
         self.status.open_positions = len(self.positions)
         await self.repository.update_replay_session(self.status)
+
