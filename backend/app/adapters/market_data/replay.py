@@ -248,6 +248,19 @@ class HistoricalReplayProvider(MarketDataProvider):
             idx += 1
         return bars
 
+    async def _get_historical_page(self, client, params, headers):
+        """Retry bounded rate-limit responses without substituting demo data."""
+        for attempt in range(5):
+            response = await client.get("/v2/stocks/bars", params=params, headers=headers)
+            if response.status_code != 429 or attempt == 4:
+                return response
+            try:
+                delay = float(response.headers.get("Retry-After", "60"))
+            except ValueError:
+                delay = 60.0
+            await asyncio.sleep(max(60.0, min(delay, 300.0)))
+        raise AssertionError("unreachable")
+
     async def _load_alpaca_bars(self) -> None:
         if self._alpaca_initialized:
             return
@@ -289,7 +302,7 @@ class HistoricalReplayProvider(MarketDataProvider):
                     request_params = dict(params)
                     if page_token:
                         request_params["page_token"] = page_token
-                    response = await client.get("/v2/stocks/bars", params=request_params, headers=headers)
+                    response = await self._get_historical_page(client, request_params, headers)
                     try:
                         response.raise_for_status()
                     except httpx.HTTPStatusError as exc:
@@ -342,3 +355,4 @@ class HistoricalReplayProvider(MarketDataProvider):
         if value.tzinfo is None:
             return value.replace(tzinfo=UTC)
         return value.astimezone(UTC)
+
