@@ -248,17 +248,34 @@ class HistoricalReplayProvider(MarketDataProvider):
             idx += 1
         return bars
 
-    async def _get_historical_page(self, client, params, headers):
-        """Retry bounded rate-limit responses without substituting demo data."""
+    async def _get_historical_page(self, client, params, headers, *, retry_empty: bool = False):
+        """Retry bounded transient historical-data gaps without substituting demo data."""
         for attempt in range(5):
             response = await client.get("/v2/stocks/bars", params=params, headers=headers)
-            if response.status_code != 429 or attempt == 4:
-                return response
-            try:
-                delay = float(response.headers.get("Retry-After", "60"))
-            except ValueError:
-                delay = 60.0
-            await asyncio.sleep(max(60.0, min(delay, 300.0)))
+            if response.status_code == 429:
+                if attempt == 4:
+                    return response
+                try:
+                    delay = float(response.headers.get("Retry-After", "60"))
+                except ValueError:
+                    delay = 60.0
+                await asyncio.sleep(max(60.0, min(delay, 300.0)))
+                continue
+
+            if retry_empty and response.is_success and attempt < 2:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    return response
+                raw_bars = payload.get("bars")
+                has_any_bars = isinstance(raw_bars, dict) and any(
+                    isinstance(items, list) and items for items in raw_bars.values()
+                )
+                if isinstance(raw_bars, dict) and not has_any_bars:
+                    await asyncio.sleep(float(attempt + 1))
+                    continue
+
+            return response
         raise AssertionError("unreachable")
 
     async def _load_alpaca_bars(self) -> None:
@@ -302,7 +319,12 @@ class HistoricalReplayProvider(MarketDataProvider):
                     request_params = dict(params)
                     if page_token:
                         request_params["page_token"] = page_token
-                    response = await self._get_historical_page(client, request_params, headers)
+                    response = await self._get_historical_page(
+                        client,
+                        request_params,
+                        headers,
+                        retry_empty=page_token is None,
+                    )
                     try:
                         response.raise_for_status()
                     except httpx.HTTPStatusError as exc:
