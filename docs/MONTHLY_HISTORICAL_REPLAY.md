@@ -241,7 +241,10 @@ rules are extended. Production strategy/risk/scoring thresholds are unchanged.
 Final local results:
 - Backend: **204 passed**. This includes **39 new monthly/API/clock tests**.
 - Frontend units: **7 passed**, including 3 new monthly-contract tests.
-- Browser: **2 passed**, including the new desktop/mobile monthly replay test.
+- Browser: **2 passed** during the closed-market smoke run. The final October 12
+  rerun had **1 passed, 1 skipped**: monthly desktop/mobile replay passed; the
+  existing Paper-control smoke correctly skipped during the real open market.
+  Its safety guard requires an empty local account while the real market is closed.
 - Ruff: passed for the entire backend, backend tests and acquisition script.
 - Frontend lint/typecheck: both passed (`tsc --noEmit`, not a separate ESLint scan).
 - Production Next.js build: passed.
@@ -267,9 +270,10 @@ Screenshots: [desktop](monthly-desktop.png), [phone](monthly-mobile.png).
 Frozen local preflight export: [JSON](september-2026-preflight.json).
 Actual remote sample availability: [JSON](september-2026-availability/availability.json).
 
-The new backend CI job passes. Legacy long historical research jobs can fail
-with Alpaca HTTP 429 when multiple workflows share the same account quota;
-this was observed on the PR and is not reported as a passing historical run.
+At implementation commit `9cc78add55700670a456da0c983c9897238e0806`, backend,
+historical-data-only, frozen-holdout and frozen-walk-forward CI jobs passed.
+The legacy alpha-real-replay job failed with Alpaca HTTP 429 on historical IEX
+bars. This external rate-limit failure is not reported as a passing historical run.
 The standalone September probe had a missing context-field regression after
 metadata enrichment; it was fixed and covered by an automated test. The original
 successful 21-session SIP artifact is retained; later probes also report any
