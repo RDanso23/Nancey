@@ -1,0 +1,55 @@
+{
+  "authentic_matching_model_recovered": false,
+  "cutoff": "2026-09-01T00:00:00-04:00",
+  "examined_at": "2026-10-12T18:49:52.811739+00:00",
+  "head_git_sha": "8c07447e665fe093aebd54aae8a85a747ff384e0",
+  "historical_as_of": "UNAVAILABLE",
+  "missing": [
+    "Matching saved learner evidence",
+    "Independent artifact creation anchor",
+    "Training dataset hashes and cutoff",
+    "Frozen feature transforms, scoring weights and risk settings"
+  ],
+  "preperiod_model_source_commits": [
+    "4cb41762cc9e1fb98f88011b5f134d9e095defcc 2026-08-21T23:55:47-04:00 Sync current Full Nancy fixes",
+    "9e4ac322a694f60b7cda8d75db43a9081c52bd59 2026-08-17T23:27:35-04:00 Add Alpha Profit V4 and after-hours research",
+    "4c3e396e508e89d23feac633c51cc7ca2ee99725 2026-08-17T23:21:39-04:00 Annotate V4 catalyst maps as class constants",
+    "887f7cdebb502312f169a7f3e3304530dd25e20c 2026-08-17T23:14:35-04:00 Add Alpha Profit V4 engine"
+  ],
+  "remote_branches": [
+    "origin/agent/alpha-discovery-v3",
+    "origin/agent/alpha-intelligence-profit-engine",
+    "origin/agent/alpha-profit-v4-after-hours",
+    "origin/agent/fix-strategy-conflict-deadlock",
+    "origin/agent/nancy-hardening-all-fixes",
+    "origin/agent/nancy-hardening-pass",
+    "origin/agent/real-historical-alpaca-replay",
+    "origin/agent/realtime-event-profit-objective",
+    "origin/agent/run-today-paper-session",
+    "origin/agent/turbo-event-decision-telemetry",
+    "origin/codex/historical-data-provenance-recovery",
+    "origin/codex/phase10-autonomous-paper",
+    "origin/codex/september-2026-historical-replay",
+    "origin/feature/parallel-brain-atomic-gate",
+    "origin/fix/nancy-validation-2026-09-27",
+    "origin/main",
+    "origin/nancy-bootstrap-hardening",
+    "origin/nancy-fast-reaction-v5",
+    "origin/sim/aug17-21-2026",
+    "origin/sim/current-nancy-2026-08-14",
+    "origin/sim/realtime-consensus-2026-08-14",
+    "origin/sim/realtime-profit-2026-08-14",
+    "origin/sim/realtime-profit-matrix-final",
+    "origin/sim/realtime-websocket-smoke",
+    "origin/sim/realtime-websocket-smoke-final",
+    "pull/24/merge"
+  ],
+  "retrospective": "Today's frozen model only; never historically out-of-sample",
+  "scope_limitations": [
+    "Git dates are not independent creation evidence",
+    "Untracked external storage is not exhaustively discoverable",
+    "Inspected PR-run artifacts contained availability reports, not model bundles"
+  ],
+  "tags": [],
+  "tracked_model_candidates": []
+}

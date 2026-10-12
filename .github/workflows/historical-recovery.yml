@@ -1,0 +1,47 @@
+name: Historical data recovery (read-only)
+on:
+  pull_request:
+    paths:
+      - 'backend/app/services/historical*.py'
+      - 'backend/app/services/model_provenance.py'
+      - 'scripts/historical_recovery.py'
+      - '.github/workflows/historical-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: alpaca-historical-network
+  cancel-in-progress: false
+jobs:
+  read-only-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+      PYTHONPATH: backend
+      NANCY_HISTORICAL_CACHE_DIR: ${{ github.workspace }}/historical-cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        if: github.event.repository.private && github.event_name == 'workflow_dispatch'
+        with:
+          path: historical-cache
+          key: alpaca-historical-cache-v1-${{ github.run_id }}
+          restore-keys: alpaca-historical-cache-v1-
+      - run: pip install -e backend
+      - name: Acquire real SPY SIP bars plus warmup; probe September quotes/trades
+        run: python scripts/historical_recovery.py --symbols SPY --kinds bars --download --probe --output reports/historical-recovery/spy
+      - name: Inventory all current candidates (not historical-universe proof)
+        run: python scripts/historical_recovery.py --output reports/historical-recovery/all-candidates
+      - name: Upload metadata only (never licensed raw tape or credentials)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: historical-recovery-metadata
+          path: reports/historical-recovery/

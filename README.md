@@ -432,6 +432,13 @@ Deploy the backend as a long-running FastAPI service with PostgreSQL and Redis. 
 
 ## Known Limitations
 
+Historical-data recovery now adds shared, header-aware throttling, verified
+historical page caching and resumable Parquet acquisition. The Monthly Historical
+Replay selector distinguishes Historical-As-Of from Retrospective research.
+See [recovery architecture, commands and limitations](docs/HISTORICAL_RECOVERY.md)
+and [root causes](docs/HISTORICAL_RECOVERY_ROOT_CAUSES.md). Missing data or model
+provenance still means INCOMPLETE, never invented September profitability.
+
 - v0.2 is still paper-only.
 - The default market-data fallback is deterministic demo data when Alpaca credentials are missing.
 - Paper fills model spread, slippage, stale quotes, market closed, partial fills, and buying-power limits, but they are still simulations.

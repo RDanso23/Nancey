@@ -20,6 +20,8 @@ coverage/
 test-results/
 playwright-report/
 historical-archives/
+historical-cache/
+/reports/historical-recovery/
 
 # Local secrets/runtime
 .env

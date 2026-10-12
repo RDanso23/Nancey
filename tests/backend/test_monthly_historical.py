@@ -403,6 +403,7 @@ async def test_production_trader_and_risk_reused_without_learning(tmp_path):
     run = controller(tmp_path)
     run.runtime.alpha.features["FUTURE"] = {"price": 9999}
     run.runtime.alpha.last_assessments["FUTURE"] = "today's observation"
+    run.runtime.alpha.ingest_news(event_id="future-news", symbols=["MSFT"], headline="Strong future earnings beat", summary="", source="fixture", timestamp=NOW + timedelta(days=60))
     await run.start(MonthlyRequest())
     run._tape = make_tape()
     run._build()
@@ -411,6 +412,8 @@ async def test_production_trader_and_risk_reused_without_learning(tmp_path):
     assert type(trader.risk) is AlphaProfitV4RiskManager
     assert not trader.auto_loop and trader.require_real_data
     assert not alpha.features and not alpha.last_assessments
+    assert not alpha.catalysts and not alpha._seen_events
+    assert run.runtime.alpha.catalysts["MSFT"] and "future-news" in run.runtime.alpha._seen_events
     assert run.runtime.alpha.features["FUTURE"]["price"] == 9999
     before = fingerprint(evidence_snapshot(alpha))
     alpha.record_offline_research(observation_id="future", fingerprint="fixture", strategy="fixture", outcome_r=10, mfe_r=10, mae_r=0, holding_minutes=5)

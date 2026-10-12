@@ -9,6 +9,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: alpaca-historical-network
+  cancel-in-progress: false
 jobs:
   historical-data-only:
     runs-on: ubuntu-latest

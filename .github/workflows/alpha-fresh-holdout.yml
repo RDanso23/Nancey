@@ -1,12 +1,11 @@
 name: Alpha Fresh Holdout
 
 on:
-  pull_request:
   workflow_dispatch:
 
 concurrency:
-  group: alpha-fresh-holdout-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: alpaca-historical-network
+  cancel-in-progress: false
 
 jobs:
   frozen-holdout:
@@ -15,6 +14,7 @@ jobs:
       run:
         working-directory: backend
     env:
+      NANCY_HISTORICAL_CACHE_DIR: ${{ github.workspace }}/historical-cache
       ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
       ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
       NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
@@ -23,6 +23,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        if: github.event.repository.private
+        with:
+          path: historical-cache
+          key: alpaca-historical-cache-v1-${{ github.run_id }}
+          restore-keys: alpaca-historical-cache-v1-
 
       - name: Set up Python
         uses: actions/setup-python@v5
