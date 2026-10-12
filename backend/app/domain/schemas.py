@@ -96,6 +96,7 @@ class Order(BaseModel):
     filled_qty: float = 0.0
     remaining_qty: float | None = None
     slippage: float = 0.0
+    fees: float = 0.0
     submitted_quote_timestamp: datetime | None = None
     rejection_reason: str | None = None
     extended_hours: bool = False

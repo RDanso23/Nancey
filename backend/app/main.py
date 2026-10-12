@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
+from app.api.monthly import router as monthly_router
 from app.api.routes import router
 from app.config import get_settings
 from app.persistence.database import engine
@@ -12,6 +13,7 @@ from app.persistence.execution_lease import ExecutionLease
 from app.persistence.models import Base
 from app.services.alpha_realtime import AlphaRealtimeEventBrain
 from app.services.alpha_runtime import install_alpha_runtime
+from app.services.monthly_replay import MonthlyHistoricalReplay
 from app.services.trading_engine import get_runtime
 
 logger = structlog.get_logger()
@@ -29,6 +31,8 @@ async def runtime_lifespan(app: FastAPI):
     after_hours_lab = getattr(runtime, "after_hours_lab", None)
     try:
         await runtime.initialize()
+        runtime.monthly_replay = MonthlyHistoricalReplay(runtime)
+        await runtime.monthly_replay.initialize()
         if isinstance(runtime.market_data, AlpacaBasicProvider):
             realtime_brain = AlphaRealtimeEventBrain(
                 settings=settings, market_data=runtime.market_data,
@@ -49,15 +53,19 @@ async def runtime_lifespan(app: FastAPI):
         yield
     finally:
         try:
-            if after_hours_lab is not None:
-                await after_hours_lab.stop()
+            if getattr(runtime, "monthly_replay", None):
+                await runtime.monthly_replay.shutdown()
         finally:
             try:
-                if realtime_brain is not None:
-                    await realtime_brain.stop()
+                if after_hours_lab is not None:
+                    await after_hours_lab.stop()
             finally:
-                await runtime.autonomy.shutdown()
-                logger.info("nancy_runtime_stopped")
+                try:
+                    if realtime_brain is not None:
+                        await realtime_brain.stop()
+                finally:
+                    await runtime.autonomy.shutdown()
+                    logger.info("nancy_runtime_stopped")
 
 
 @asynccontextmanager
@@ -132,3 +140,4 @@ async def after_hours_run(request: Request) -> dict[str, object]:
 
 
 app.include_router(router)
+app.include_router(monthly_router)

@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    nancy_monthly_archive_dir: str = "historical-archives"
     model_config = SettingsConfigDict(
         env_file=(".env.example", ".env"),
         env_prefix="",

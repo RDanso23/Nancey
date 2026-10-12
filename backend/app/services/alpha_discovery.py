@@ -40,6 +40,7 @@ from app.services.alpha_calibration import (
 )
 from app.services.alpha_scanner import build_alpha_scanner
 from app.services.alpha_traders import AlphaPaperTrader
+from app.services.market_clock import EASTERN
 from app.services.replay_session import ReplayPracticeTrader
 
 DISCOVERY_SYMBOLS = [
@@ -837,8 +838,8 @@ class DiscoveryAlphaMarketScanner(CalibratedAlphaMarketScanner):
                 )
             )
 
-            now = self.market_data.current_time()
-            bootstrap_day = now.date()
+            now = self._now()
+            bootstrap_day = now.astimezone(EASTERN).date()
 
             if getattr(self, "_bootstrap_authorization_day", None) != bootstrap_day:
                 self._bootstrap_authorization_day = bootstrap_day

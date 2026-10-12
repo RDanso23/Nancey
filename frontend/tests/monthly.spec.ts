@@ -1,0 +1,30 @@
+import { expect, test } from "@playwright/test";
+
+test("monthly historical replay shows incomplete data honestly on desktop and phone", async ({ page, request }) => {
+  const paperBefore = await (await request.get("/api/account")).json();
+  const capacityBefore = await (await request.get("/api/paper-session/status")).json();
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto("/");
+  const panel = page.getByRole("region", { name: "Monthly Historical Replay" });
+  await panel.getByLabel("Historical Month", { exact: true }).fill("2026-09");
+  await panel.getByLabel("Monthly Starting Balance").fill("2000");
+  await panel.getByRole("button", { name: "Start Monthly Replay" }).click();
+  await expect(panel.locator(".pill")).toHaveText("INCOMPLETE");
+  await expect(panel.getByText("INCOMPLETE - no complete-month profit estimate", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "Export Report" })).toBeVisible();
+  const result = await (await request.get("/api/monthly-replay/export")).json();
+  expect(result.mode).toBe("MONTHLY_HISTORICAL_REPLAY");
+  expect(result.broker_orders_transmitted).toBe(0);
+  expect(result.scenarios.baseline.net_pnl).toBeNull();
+  expect((await (await request.get("/api/account")).json()).cash).toBe(paperBefore.cash);
+  expect((await (await request.get("/api/paper-session/status")).json()).trades_today).toBe(capacityBefore.trades_today);
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await panel.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "../docs/monthly-desktop.png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await panel.scrollIntoViewIfNeeded();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  await page.screenshot({ path: "../docs/monthly-mobile.png" });
+  expect(errors).toEqual([]);
+});

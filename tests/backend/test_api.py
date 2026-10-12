@@ -5,6 +5,20 @@ from app.main import app
 
 
 @pytest.mark.asyncio
+async def test_api_database_survives_connection_replacement():
+    from app.persistence import journal
+
+    repository = journal.JournalRepository()
+    created = await repository.create_session(2000)
+    async with journal.SessionLocal.kw["bind"].connect() as connection:
+        await connection.invalidate()
+    restored = await repository.latest_session()
+    assert restored is not None
+    assert restored.session_id == created.session_id
+    assert restored.starting_equity == 2000
+
+
+@pytest.mark.asyncio
 async def test_status_and_live_gate_api():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:

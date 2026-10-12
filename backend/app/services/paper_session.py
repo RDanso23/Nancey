@@ -32,7 +32,6 @@ from app.domain.schemas import (
     Position,
     PositionManagementDecision,
     TradeJournalEntry,
-    utc_now,
 )
 from app.persistence.journal import AnalyticsEngine, JournalRepository
 from app.services.scanner import MarketScanner
@@ -56,6 +55,7 @@ class AutonomousPaperTrader:
         execution: ExecutionIntelligenceEngine,
         repository: JournalRepository,
         analytics: AnalyticsEngine,
+        auto_loop: bool = True,
     ) -> None:
         self.settings = settings
         self.broker = broker
@@ -65,6 +65,8 @@ class AutonomousPaperTrader:
         self.execution = execution
         self.repository = repository
         self.analytics = analytics
+        self.auto_loop = auto_loop
+        self.now = broker.now_provider
         self.status = PaperSessionStatus(
             loop_interval_seconds=settings.nancy_paper_loop_interval_seconds,
             trades_remaining=settings.nancy_max_trades_per_day,
@@ -191,7 +193,7 @@ class AutonomousPaperTrader:
         self.status.trading_date = self.status.trading_date or self._today()
         self.status.broker_kind = self.settings.nancy_paper_broker
         self.status.state = PaperSessionState.RUNNING
-        self.status.started_at = self.status.started_at or utc_now()
+        self.status.started_at = self.status.started_at or self.now()
         self.status.starting_equity = self.status.starting_equity or account.equity
         self.status.market_session = market_session
         self.status.market_status = market_session.label
@@ -200,7 +202,7 @@ class AutonomousPaperTrader:
         )
         self.status.last_action = "started"
         await self._save_status(account)
-        if self._task is None or self._task.done():
+        if self.auto_loop and (self._task is None or self._task.done()):
             self._task = asyncio.create_task(self._loop())
         return await self.get_status()
 
@@ -235,7 +237,7 @@ class AutonomousPaperTrader:
                 self.status.risk_events = [
                     event for event in self.status.risk_events if event != "User emergency halt"
                 ]
-            if self._task is None or self._task.done():
+            if self.auto_loop and (self._task is None or self._task.done()):
                 self._task = asyncio.create_task(self._loop())
         elif self.status.state == PaperSessionState.HALTED:
             self.status.last_action = "resume_blocked"
@@ -245,7 +247,7 @@ class AutonomousPaperTrader:
     @serialized
     async def stop(self, generate_report: bool = True) -> EODReport | PaperSessionStatus:
         self.status.state = PaperSessionState.STOPPED
-        self.status.stopped_at = utc_now()
+        self.status.stopped_at = self.now()
         self.status.last_action = "stopped"
         await self._exit_all_positions("end_of_session")
         account = await self.broker.get_account()
@@ -285,7 +287,7 @@ class AutonomousPaperTrader:
             }
         if self.status.state != PaperSessionState.RUNNING:
             return {"action": "skipped", "reason": f"paper session is {self.status.state}"}
-        self.status.last_tick_at = utc_now()
+        self.status.last_tick_at = self.now()
         market_session = self._market_status()
         self.status.market_session = market_session
         self.status.market_status = market_session.label
@@ -353,6 +355,7 @@ class AutonomousPaperTrader:
         await self.repository.append_equity(
             self.status.session_id,
             EquityCurvePoint(
+                timestamp=self.now(),
                 equity=account.equity,
                 realized_pnl=account.realized_pnl,
                 unrealized_pnl=account.unrealized_pnl,
@@ -605,6 +608,7 @@ class AutonomousPaperTrader:
             journal.approval_reasons = approval.approval_reasons
             await self.repository.update_journal(journal)
             managed = ManagedPosition(
+                opened_at=filled.filled_at or self.now(),
                 journal_id=journal.id,
                 symbol=opportunity.symbol,
                 qty=filled.filled_qty,
@@ -700,7 +704,7 @@ class AutonomousPaperTrader:
                     decision = await self._partial_profit(managed)
                 else:
                     decision = await self._exit_position(managed, "target")
-            elif utc_now() - managed.opened_at > timedelta(hours=6, minutes=20):
+            elif self.now() - managed.opened_at > timedelta(hours=6, minutes=20):
                 decision = await self._exit_position(managed, "time_or_end_of_day")
             elif (
                 quote.last >= managed.entry_price * 1.05
@@ -899,13 +903,13 @@ class AutonomousPaperTrader:
                 }
             journal.max_favorable_excursion = round(managed.max_favorable_excursion, 2)
             journal.max_adverse_excursion = round(managed.max_adverse_excursion, 2)
-            journal.holding_time_seconds = (utc_now() - managed.opened_at).total_seconds()
+            journal.holding_time_seconds = (self.now() - managed.opened_at).total_seconds()
             if managed.qty > 0:
                 journal.management_actions.append(
                     {
                         "action": reason,
                         "order": order.model_dump(mode="json"),
-                        "timestamp": utc_now().isoformat(),
+                        "timestamp": self.now().isoformat(),
                     }
                 )
             self._consume_execution(journal)
@@ -1066,7 +1070,7 @@ class AutonomousPaperTrader:
                 "action": action,
                 "reason": reason,
                 "order": order.model_dump(mode="json") if order else None,
-                "timestamp": utc_now().isoformat(),
+                "timestamp": self.now().isoformat(),
             }
         )
         self._consume_execution(journal)
@@ -1115,6 +1119,7 @@ class AutonomousPaperTrader:
         reward = (target_price - entry_price) if target_price else 0
         risk = (entry_price - stop_price) if stop_price else 0
         return TradeJournalEntry(
+            timestamp=self.now(),
             session_id=self.status.session_id,
             ticker=opportunity.symbol,
             side=opportunity.direction.value,
@@ -1143,6 +1148,7 @@ class AutonomousPaperTrader:
             lifecycle=[state.value for state in opportunity.lifecycle],
             scanner_context={
                 "mode": "paper",
+                "trend_regime": opportunity.trend_regime,
                 "data_source": opportunity.quote.source,
                 "detected_strategies": opportunity.detected_strategies,
                 "raw_strategy_signals": [

@@ -19,6 +19,7 @@ coverage/
 .turbo/
 test-results/
 playwright-report/
+historical-archives/
 
 # Local secrets/runtime
 .env

@@ -1,0 +1,32 @@
+name: September historical data availability
+on:
+  pull_request:
+    paths:
+      - 'backend/app/**/monthly*.py'
+      - 'backend/app/domain/monthly*.py'
+      - 'scripts/monthly_historical.py'
+      - '.github/workflows/september-monthly-data.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  historical-data-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -e backend
+      - name: Probe real September SIP availability (market-data GET only)
+        env:
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          PYTHONPATH: backend
+        run: python scripts/monthly_historical.py --probe --month 2026-09 --symbols SPY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: september-2026-data-availability
+          path: reports/september-2026-availability/
