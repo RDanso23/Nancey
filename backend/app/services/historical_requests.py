@@ -138,7 +138,7 @@ class HistoricalRequestStore:
             )
 
 
-def header_delay(headers, now):
+def header_delay(headers, now, throttled=False):
     waits = [0.0]
     value = headers.get("retry-after")
     if value:
@@ -149,7 +149,7 @@ def header_delay(headers, now):
                 waits.append(parsedate_to_datetime(value).timestamp() - now)
             except (TypeError, ValueError, OverflowError):
                 pass
-    if headers.get("x-ratelimit-remaining") == "0" or value:
+    if headers.get("x-ratelimit-remaining") == "0" or value or throttled:
         try:
             waits.append(float(headers.get("x-ratelimit-reset", now)) - now)
         except ValueError:
@@ -265,7 +265,7 @@ class HistoricalRequestManager:
                 )
             except httpx.TransportError:
                 response = None
-            wait = 0.0 if response is None else header_delay(response.headers, self.store.now())
+            wait = 0.0 if response is None else header_delay(response.headers, self.store.now(), response.status_code == 429)
             retryable = response is None or response.status_code in {429, 500, 502, 503, 504}
             if retryable:
                 wait = max(wait, min(60.0, 2.0**attempt) + self.jitter())

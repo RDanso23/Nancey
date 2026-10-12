@@ -27,6 +27,20 @@ def atomic_json(path, data):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temporary, path)
+    sync_directory(path.parent)
+
+
+def sync_directory(path):
+    if hasattr(os, "O_DIRECTORY"):
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def dataset_digest(parts):
+    return hashlib.sha256(json.dumps([part["sha256"] for part in parts]).encode()).hexdigest()
 
 
 def extract_rows(body, kind):
@@ -129,6 +143,9 @@ class HistoricalDatasetIngestor:
                 raise CacheIntegrityError("Historical Parquet row count failed")
         if sum(part["record_count"] for part in report["parts"]) != report["record_count"]:
             raise CacheIntegrityError("Historical dataset record counts disagree")
+        expected = dataset_digest(report["parts"]) if report.get("checksum_policy") == "content-parts-v2" else hashlib.sha256(json.dumps(report["parts"], sort_keys=True).encode()).hexdigest()
+        if report.get("dataset_sha256") != expected:
+            raise CacheIntegrityError("Historical aggregate dataset checksum failed")
         return report
 
     async def download(self, symbol, kind, start, end, feed="sip"):
@@ -195,7 +212,10 @@ class HistoricalDatasetIngestor:
                 pq.write_table(
                     pa.Table.from_pylist(records, schema=schema), temporary, compression="zstd"
                 )
+                with temporary.open("rb") as stream:
+                    os.fsync(stream.fileno())
                 os.replace(temporary, part)
+                sync_directory(directory)
                 report["parts"].append(
                     {
                         "path": part.name,
@@ -206,9 +226,8 @@ class HistoricalDatasetIngestor:
                     }
                 )
                 report["record_count"] += len(rows)
-                report["dataset_sha256"] = hashlib.sha256(
-                    json.dumps(report["parts"], sort_keys=True).encode()
-                ).hexdigest()
+                report["checksum_policy"] = "content-parts-v2"
+                report["dataset_sha256"] = dataset_digest(report["parts"])
                 report["next_page_token"] = next_token
                 if next_token:
                     report["seen_tokens"].append(next_token)

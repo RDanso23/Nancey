@@ -86,6 +86,7 @@ class MonthlyHistoricalReplay:
         }
         snapshot["production_universe"] = {"curated_definition": list(DISCOVERY_SYMBOLS), "selection_limit": self.settings.nancy_realtime_symbol_limit, "requires_historical_screener": self.settings.is_paper_configured, "provider": type(self.runtime.market_data).__name__, "market_data_mode": self.settings.nancy_market_data_mode}
         snapshot["parity"]["changes"].append("Continuous historical week/month account baselines replace local PaperBroker daily P/L aliases")
+        snapshot["parity"]["changes"].append("Clear present-day price, assessment and catalyst observation caches; rebuild only from historical observations")
         autonomy = getattr(self.runtime, "autonomy", None)
         snapshot["strategy_controls"] = {"disabled": copy.deepcopy(autonomy.guard.disabled) if autonomy else {}, "schedule": autonomy.schedule.model_dump(mode="json") if autonomy else None}
         sessions = self._sessions(request)
@@ -226,6 +227,8 @@ class MonthlyHistoricalReplay:
         # Today's observation caches are not trained evidence and must not enter the past.
         alpha.features.clear()
         alpha.last_assessments.clear()
+        alpha.catalysts.clear()
+        alpha._seen_events.clear()
         alpha.freeze_learning()
         broker = MonthlyHistoricalBroker(tape, self.record["request"]["starting_balance"], SCENARIOS[name])
         scanner = build_v4_alpha_scanner(tape, self._frozen_settings, alpha)

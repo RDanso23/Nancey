@@ -403,6 +403,18 @@ def test_nanoseconds_never_round_availability_backwards():
     )
 
 
+def test_429_reset_is_respected_even_without_remaining_header():
+    assert header_delay(httpx.Headers({"X-RateLimit-Reset": "1010"}), 1000, throttled=True) == 10
+
+
+def test_dataset_checksum_is_content_based_not_download_time():
+    from app.services.historical_ingestion import dataset_digest
+
+    a = [{"sha256": "a" * 64, "downloaded_at": "2026-10-01T00:00:00Z"}]
+    b = [{"sha256": "a" * 64, "downloaded_at": "2026-10-12T00:00:00Z"}]
+    assert dataset_digest(a) == dataset_digest(b)
+
+
 def test_model_provenance_requires_independent_anchor(tmp_path):
     artifact = tmp_path / "evidence.json"
     evidence = {"setup_stats": {"momentum": {"sample_size": 50}}}

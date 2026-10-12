@@ -110,14 +110,15 @@ the report is INCOMPLETE with null P/L/drawdown, not a successful zero-trade mon
 New optional API input: `validation_category` on the existing monthly
 preflight/start endpoints. No new application tables or schema migration are
 needed: requests/reports are persisted in the existing independent JSON record.
-The separate historical-cache SQLite schema is created/versioned by its module.
+The separate historical-cache SQLite schema is managed by its module.
 
 ## Verification and Limits
 
-Local checks: 228 backend tests, including 23 new recovery cases; 8 frontend
+Local checks: 230 backend tests, including 25 new recovery cases; 8 frontend
 unit tests. Ruff, frontend type check/build, pip check and both dependency audits
-passed. Browser checks, actual remote coverage and the final frozen attempted
-replay report are recorded with the final delivery artifacts.
+passed. Frontend lint is the repository's TypeScript check, not ESLint. Browser:
+monthly desktop/mobile passed; the Paper-control smoke safely skipped during
+the real open market. Screenshots are `monthly-desktop.png` / `monthly-mobile.png`.
 
 Stress tests use mock HTTP, not a load test against Alpaca: four managers share
 80 requests under a 20/minute budget; four spawned processes send 32 requests
@@ -126,6 +127,43 @@ under a 1,200/minute test budget with enforced dispatch spacing. Tests also cove
 pagination interruption/resume, nanoseconds, missing coverage and model anchors.
 The existing deterministic replay, capital-continuity and account-isolation
 tests remain intact.
+
+The clone also clears inherited present-day catalyst headlines/event IDs: the
+production scorer's age clamp otherwise treats a future event as fresh. The
+original live/paper brain is untouched, and an extended regression test proves
+both historical cache clearing and production-state preservation.
+
+## Actual Remote Coverage
+
+At implementation SHA `11075912d77d2adff515c554d9ac5215a0ecc65e`, all three
+PR checks passed: backend, September availability and read-only recovery.
+The recovery Actions run `38293169870` acquired **41 complete paginated SPY
+SIP bar datasets**, including 20 warmup sessions, with **16,031 raw records**.
+The inclusive API end includes close-boundary bars; this count is not a claim
+that every row is a tradable regular-session minute or point-in-time revision.
+Each September session also returned quote/trade/bar samples: **21 of each**.
+The manager reported **104 requests, 0 retries** in that acquisition/probe.
+This verifies real remote access and bounded raw acquisition, not full tape.
+
+The 30-candidate matrix contains **41 covered / 3,690 requested datasets**,
+leaving **3,649 absent from that cache**. They are not declared inaccessible at
+Alpaca; they have not been downloaded or verified. Local credentials are absent,
+so the local matrix still has zero covered datasets. Public CI intentionally
+uploads metadata only; raw Parquet from that ephemeral runner is not delivered
+to this computer. A local authenticated download or authorized persistent
+private cache is needed for reusable raw data.
+
+The actual metadata artifact `11767388244` was downloaded and checked against
+GitHub's ZIP SHA-256 `338f51b94ebca0fc1482f5752d942df59cb742d50042f99e5ab76ee135727ccf`.
+Its unmodified files are in `historical-recovery/remote-1107591/`, including
+the exact date/symbol/type coverage matrix and model-source audit.
+
+No authentic model bundle was recovered. Historical-As-Of remains unavailable.
+Retrospective is offered with explicit post-period-model disclosure, but the
+attempted September run still fails data preflight. Starting capital is $2,000;
+ending capital, P/L and max drawdown are null for all three execution scenarios.
+No executed-trade journal or profitable result is invented. The frozen attempted
+run export is `historical-recovery/september-attempt.json`.
 
 Remaining: complete universe quote/trade tape, real as-of revisions/snapshot
 volumes and halt/identity data; historical model enrollment; raw-Parquet to
