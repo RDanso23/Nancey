@@ -3,7 +3,6 @@ from zoneinfo import ZoneInfo
 
 import exchange_calendars as xcals
 import pandas as pd
-
 from app.config import Settings
 from app.domain.enums import MarketSession
 from app.domain.schemas import MarketSessionStatus, utc_now

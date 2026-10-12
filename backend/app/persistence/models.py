@@ -8,6 +8,14 @@ class Base(DeclarativeBase):
     pass
 
 
+class AutonomousControlRecord(Base):
+    __tablename__ = "autonomous_control"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
 def utc_now() -> datetime:
     return datetime.now(tz=UTC)
 

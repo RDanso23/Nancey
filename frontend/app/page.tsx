@@ -29,8 +29,9 @@ import type { LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { classForValidationStatus, parsePositiveIntegerOrNull } from "./validationLab";
+import AutonomyPanel from "./components/AutonomyPanel";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 
 type DataCapability = {
   mode: "basic" | "full_market";
@@ -703,6 +704,7 @@ const emptyData: DashboardData = {
 };
 
 const navItems: Array<{ label: string; icon: LucideIcon; target: string }> = [
+  { label: "Paper Auto", icon: CalendarClock, target: "autonomy" },
   { label: "Home", icon: Activity, target: "home" },
   { label: "Practice", icon: CalendarClock, target: "practice" },
   { label: "Scanner", icon: Radar, target: "scanner" },
@@ -1221,6 +1223,7 @@ export default function Home() {
           </div>
         ) : null}
 
+        <AutonomyPanel apiBase={API_BASE} onUpdate={refresh} />
         <section className="practice-panel panel-anchor" id="practice" aria-label="Replay Practice controls">
           <div className="practice-header">
             <div>

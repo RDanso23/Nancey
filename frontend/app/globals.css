@@ -1017,7 +1017,8 @@ h1 {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .segmented {
@@ -1104,10 +1105,12 @@ h1 {
   .rail {
     position: fixed;
     inset: auto 0 0;
+    width: 100%;
+    max-width: 100%;
     z-index: 10;
     height: 70px;
     flex-direction: row;
-    justify-content: space-around;
+    justify-content: flex-start;
     gap: 4px;
     padding: 8px;
     overflow-x: auto;
@@ -1209,3 +1212,23 @@ h1 {
     display: grid;
   }
 }
+/* Autonomous session controls share the existing operational dashboard layout. */
+.autonomy-panel { padding: 20px 0; border-top: 1px solid var(--border, #dde2e6); }
+.autonomy-panel h2 { display: flex; align-items: center; gap: 8px; font-size: 20px; }
+.autonomy-facts, .autonomy-actions { display: flex; flex-wrap: wrap; gap: 16px; margin: 16px 0; }
+.autonomy-facts span { display: grid; gap: 4px; font-size: 12px; }
+.autonomy-facts strong { font-size: 14px; }
+.autonomy-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
+.autonomy-controls label { display: grid; gap: 6px; font-size: 12px; }
+.autonomy-controls input[type="time"], .autonomy-controls input[type="number"] { min-height: 38px; max-width: 170px; padding: 6px 10px; border: 1px solid #b9c2ca; border-radius: 4px; color: inherit; background: transparent; }
+.autonomy-controls .autonomy-toggle { display: flex; align-items: center; min-height: 38px; }
+.autonomy-actions .button { min-height: 38px; display: inline-flex; align-items: center; gap: 6px; }
+.autonomy-panel .button { border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; color: var(--ink); background: var(--surface); cursor: pointer; white-space: nowrap; }
+.autonomy-panel .button:hover { border-color: #aeb9b2; }
+.autonomy-panel .button:disabled { opacity: 0.58; cursor: not-allowed; }
+.autonomy-panel .button.danger { color: var(--danger); border-color: #ffc4cd; background: var(--danger-soft); }
+.autonomy-events > div { display: grid; grid-template-columns: minmax(140px, 210px) minmax(0, 1fr); gap: 12px; padding: 9px 0; border-bottom: 1px solid #dce2e8; font-size: 12px; overflow-wrap: anywhere; }
+.health-row > div, .lab-split > div { min-width: 0; }
+.health-row > div { flex: 1; }
+.health-row span { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .autonomy-events > div { grid-template-columns: 1fr; gap: 4px; } .autonomy-controls label { flex: 1 1 135px; } }

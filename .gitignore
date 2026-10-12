@@ -12,10 +12,13 @@ __pycache__/
 node_modules/
 .next/
 *.tsbuildinfo
+*.engine.lock
 out/
 dist/
 coverage/
 .turbo/
+test-results/
+playwright-report/
 
 # Local secrets/runtime
 .env

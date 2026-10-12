@@ -8,6 +8,7 @@ from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.api.routes import router
 from app.config import get_settings
 from app.persistence.database import engine
+from app.persistence.execution_lease import ExecutionLease
 from app.persistence.models import Base
 from app.services.alpha_realtime import AlphaRealtimeEventBrain
 from app.services.alpha_runtime import install_alpha_runtime
@@ -17,7 +18,7 @@ logger = structlog.get_logger()
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def runtime_lifespan(app: FastAPI):
     settings = get_settings()
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
@@ -58,13 +59,22 @@ async def lifespan(app: FastAPI):
             await after_hours_lab.stop()
         if realtime_brain is not None:
             await realtime_brain.stop()
+        await runtime.autonomy.shutdown()
         logger.info("nancy_runtime_stopped")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with ExecutionLease(engine) as lease:
+        get_runtime(get_settings()).autonomy.execution_lease = lease
+        async with runtime_lifespan(app):
+            yield
 
 
 app = FastAPI(
     title="Full Nancy API",
     description="Adaptive AI trading platform API. Defaults to paper trading and basic data.",
-    version="0.3.0-alpha-profit-v4",
+    version="0.4.0-phase10-paper-auto",
     lifespan=lifespan,
 )
 app.add_middleware(

@@ -151,7 +151,7 @@ def test_frozen_config_is_reproducible_and_contains_risk_rules():
     assert first.risk_rules["daily_hard_loss_pct"] == settings.nancy_daily_hard_loss_pct
     assert first.trade_frequency_rules["max_trades_per_day"] == settings.nancy_max_trades_per_day
     assert first.raw_settings["nancy_normal_trades_per_day"] == 4
-    assert first.raw_settings["nancy_max_trades_per_day"] == 6
+    assert first.raw_settings["nancy_max_trades_per_day"] == 4
     assert first.raw_settings["nancy_exceptional_trade_extension_enabled"] is True
     assert first.raw_settings["nancy_exceptional_min_expected_profit_usd"] == 500.0
 

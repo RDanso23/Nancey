@@ -1,0 +1,45 @@
+import { expect, test } from "@playwright/test";
+
+test("paper controls, persisted schedule and responsive dashboard", async ({ page, request }) => {
+  const initial = await (await request.get("/api/autonomy/status")).json();
+  const paper = await (await request.get("/api/paper-session/status")).json();
+  test.skip(initial.broker !== "local" || paper.market_session.orders_allowed || paper.open_positions > 0,
+    "Interactive smoke requires an empty local account while the real market is closed");
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/");
+  const panel = page.getByRole("region", { name: "Autonomous Paper Trading" });
+  await expect(panel.getByRole("heading", { name: "Paper Auto", exact: true })).toBeVisible();
+  await expect(panel.getByText("Local Simulation", { exact: true })).toBeVisible();
+  await expect(panel.getByText("LOCKED", { exact: true })).toBeVisible();
+  await panel.getByLabel("Scheduled start").fill("09:35");
+  await panel.getByLabel("Scheduled end").fill("15:50");
+  await panel.getByRole("button", { name: "Save Schedule" }).click();
+  await expect(panel.getByRole("status")).toContainText("updated");
+  expect((await (await request.get("/api/autonomy/status")).json()).schedule.start_time).toBe("09:35:00");
+  await panel.getByRole("button", { name: "Start Paper", exact: true }).click();
+  await expect(panel.getByText("RUNNING", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(panel.getByText("PAUSED", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Resume", exact: true }).click();
+  await expect(panel.getByText("RUNNING", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Halt", exact: true }).click();
+  await expect(panel.getByText("HALT LATCHED", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(panel.getByText("HALT LATCHED", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Resume", exact: true }).click();
+  await expect(panel.getByText("RUNNING", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(panel.getByText("STOPPED", { exact: true })).toBeVisible();
+  expect((await (await request.get("/api/paper-session/status")).json()).trades_today).toBe(0);
+  await request.put("/api/autonomy/schedule", { data: initial.schedule });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await panel.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "../docs/phase10-desktop.png" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await panel.scrollIntoViewIfNeeded();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(overflow).toBe(false);
+  await page.screenshot({ path: "../docs/phase10-mobile.png" });
+  expect(errors).toEqual([]);
+});

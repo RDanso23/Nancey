@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     nancy_realtime_reconnect_max_seconds: float = 30.0
 
     nancy_normal_trades_per_day: int = 4
-    nancy_max_trades_per_day: int = 6
+    nancy_max_trades_per_day: int = Field(default=4, ge=1, le=6)
     nancy_exceptional_trade_extension_enabled: bool = True
     nancy_exceptional_min_expected_profit_usd: float = 500.0
     nancy_exceptional_min_score: int = 98
@@ -188,6 +188,21 @@ class Settings(BaseSettings):
     nancy_drawdown_defensive_pct: float = 0.06
     nancy_profit_protection_start_pct: float = 0.12
     nancy_auto_start_paper_session: bool = False
+    nancy_paper_broker: Literal["local", "alpaca"] = "local"
+    nancy_autonomous_schedule_enabled: bool = False
+    nancy_autonomous_start_time: str = "09:30"
+    nancy_autonomous_end_time: str = "16:00"
+    nancy_autonomous_close_buffer_minutes: int = Field(default=5, ge=1, le=30)
+    nancy_autonomous_analysis_extended_hours: bool = True
+    nancy_autonomous_health_interval_seconds: float = Field(default=5, ge=1)
+    nancy_autonomous_reconnect_max_seconds: float = Field(default=60, ge=5)
+    nancy_alpaca_order_poll_seconds: float = Field(default=0.5, ge=0.05)
+    nancy_alpaca_order_wait_seconds: float = Field(default=5, ge=0, le=60)
+    nancy_risk_profile: Literal["conservative", "balanced", "aggressive"] = "balanced"
+    nancy_max_portfolio_stop_risk_pct: float = Field(default=0.02, gt=0, le=0.05)
+    nancy_strategy_disable_min_trades: int = Field(default=50, ge=30)
+    nancy_strategy_disable_min_sessions: int = Field(default=20, ge=10)
+    nancy_strategy_disable_alpha: float = Field(default=0.01, gt=0, le=0.05)
     nancy_paper_loop_interval_seconds: float = 5.0
     nancy_paper_slippage_bps: float = 8.0
     nancy_paper_stale_quote_seconds: float = 30.0
@@ -221,11 +236,13 @@ class Settings(BaseSettings):
 
     @property
     def is_live_configured(self) -> bool:
-        return bool(self.alpaca_live_api_key and self.alpaca_live_secret_key)
+        return bool(self.alpaca_live_api_key and self.alpaca_live_api_key.get_secret_value().strip()
+                    and self.alpaca_live_secret_key and self.alpaca_live_secret_key.get_secret_value().strip())
 
     @property
     def is_paper_configured(self) -> bool:
-        return bool(self.alpaca_paper_api_key and self.alpaca_paper_secret_key)
+        return bool(self.alpaca_paper_api_key and self.alpaca_paper_api_key.get_secret_value().strip()
+                    and self.alpaca_paper_secret_key and self.alpaca_paper_secret_key.get_secret_value().strip())
 
     @property
     def freshness_thresholds_seconds(self) -> dict[str, float]:

@@ -1,6 +1,7 @@
 from collections import Counter
 
 from app.config import Settings
+from app.domain.autonomy import RISK_PROFILES
 from app.domain.enums import DrawdownMode, RiskLevel
 from app.domain.schemas import AccountSnapshot, Opportunity, Position, RiskSnapshot, TradeApproval
 
@@ -31,7 +32,8 @@ class RiskManager:
     ) -> RiskSnapshot:
         blockers = list(system_blockers or [])
         equity = max(account.equity, 1)
-        daily_loss_remaining = (equity * self.settings.nancy_daily_hard_loss_pct) + account.day_pnl
+        daily_limit = min(self.settings.nancy_daily_hard_loss_pct, RISK_PROFILES[self.settings.nancy_risk_profile]["daily_loss"])
+        daily_loss_remaining = (equity * daily_limit) + account.day_pnl
         weekly_drawdown_remaining = (
             equity * self.settings.nancy_weekly_hard_drawdown_pct
         ) + account.week_pnl
@@ -57,7 +59,7 @@ class RiskManager:
             blockers.append("Maximum simultaneous positions reached")
         if account.day_pnl < 0:
             score += min(
-                int(abs(account.day_pnl) / equity / self.settings.nancy_daily_hard_loss_pct * 30),
+                int(abs(account.day_pnl) / equity / daily_limit * 30),
                 30,
             )
         if drawdown_mode == DrawdownMode.CAUTION:

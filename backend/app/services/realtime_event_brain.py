@@ -6,7 +6,6 @@ from typing import Any
 
 import structlog
 import websockets
-
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
 from app.domain.enums import PaperSessionState

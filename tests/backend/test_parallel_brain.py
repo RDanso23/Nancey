@@ -2,7 +2,6 @@ import asyncio
 from datetime import timedelta
 
 import pytest
-
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
@@ -220,7 +219,7 @@ def exceptional_opportunity() -> Opportunity:
 
 
 def test_trade_five_requires_modeled_profit_of_at_least_500():
-    manager = RiskManager(Settings())
+    manager = RiskManager(Settings(nancy_max_trades_per_day=6))
 
     small = manager.approve_trade(
         AccountSnapshot(equity=2_000, buying_power=2_000, cash=2_000),

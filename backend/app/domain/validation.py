@@ -7,7 +7,6 @@ from math import sqrt
 from uuid import uuid4
 
 import pandas as pd
-
 from app.adapters.market_data.replay import HistoricalReplayProvider
 from app.config import Settings
 from app.domain.enums import (

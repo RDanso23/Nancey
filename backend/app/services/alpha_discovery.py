@@ -9,7 +9,6 @@ from types import MethodType
 from typing import Any
 
 import httpx
-
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.adapters.market_data.base import MarketDataProvider

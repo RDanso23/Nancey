@@ -103,7 +103,7 @@ async def test_zero_trade_day_is_valid():
 
 
 @pytest.mark.asyncio
-async def test_profit_pyramiding_adds_only_to_confirmed_winner():
+async def test_profit_pyramiding_rejects_winner_without_current_qualifying_evidence():
     managed = ManagedPosition(
         journal_id="journal",
         symbol="MSFT",
@@ -134,8 +134,8 @@ async def test_profit_pyramiding_adds_only_to_confirmed_winner():
 
     decision = await engine._pyramid(managed, 105)
 
-    assert decision.action == "pyramided_winner"
-    assert managed.pyramid_count == 1
+    assert decision.action == "pyramid_rejected"
+    assert managed.pyramid_count == 0
 
 
 @pytest.mark.asyncio

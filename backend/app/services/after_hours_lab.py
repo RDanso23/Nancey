@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-
 from app.domain.schemas import Bar, utc_now
 from app.services.alpha_profit_v4 import AlphaProfitV4Brain, AlphaProfitV4MarketScanner
 

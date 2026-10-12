@@ -131,6 +131,8 @@ async def start_alpha_paper_validation(
     starting_balance: float = 2000.0,
 ) -> dict[str, object]:
     """Keep Alpha Profit V4 active during real-time paper validation."""
+    if runtime.settings.nancy_paper_broker == "alpaca" or runtime.paper_session.positions:
+        raise ValueError("Cannot reset an external broker or an account with open positions")
     await runtime.paper_session.stop(generate_report=False)
     config = runtime.validation.config_freezer.freeze(
         starting_balance=starting_balance,
@@ -155,6 +157,7 @@ async def start_alpha_paper_validation(
         analytics=runtime.analytics,
         alpha=runtime.alpha,
     )
+    runtime.autonomy.bind()
     status = await runtime.paper_session.start()
     payload = {
         "status": "TESTING",

@@ -1,7 +1,6 @@
 from collections.abc import AsyncIterator
 
 import httpx
-
 from app.adapters.broker.base import BrokerAdapter
 from app.config import Settings
 from app.domain.enums import OrderStatus, TradingMode
@@ -10,6 +9,8 @@ from app.domain.schemas import AccountSnapshot, Order, Position
 
 class AlpacaBroker(BrokerAdapter):
     def __init__(self, settings: Settings, live: bool = False):
+        if live:
+            raise RuntimeError("Live order connectivity remains locked")
         self.settings = settings
         self.live = live
         self.base_url = settings.alpaca_live_base_url if live else settings.alpaca_paper_base_url
@@ -87,23 +88,7 @@ class AlpacaBroker(BrokerAdapter):
             return response.json()
 
     async def submit_order(self, order: Order) -> Order:
-        payload = {
-            "symbol": order.symbol,
-            "qty": str(order.qty),
-            "side": order.side.value,
-            "type": "limit" if order.limit_price else "market",
-            "time_in_force": "day",
-            "client_order_id": order.client_order_id,
-        }
-        if order.limit_price:
-            payload["limit_price"] = str(order.limit_price)
-        async with httpx.AsyncClient(base_url=self.base_url, timeout=10) as client:
-            response = await client.post("/v2/orders", json=payload, headers=self._headers())
-            response.raise_for_status()
-            item = response.json()
-        order.id = item.get("id", order.id)
-        order.status = OrderStatus.SUBMITTED
-        return order
+        raise RuntimeError("Use the verified AlpacaPaperBroker execution path")
 
     async def replace_order(self, order_id: str, order: Order) -> Order:
         async with httpx.AsyncClient(base_url=self.base_url, timeout=10) as client:
