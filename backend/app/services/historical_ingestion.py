@@ -12,7 +12,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from filelock import FileLock
 
-from app.services.historical_requests import DATA_HOST, CacheIntegrityError
+from app.services.historical_requests import DATA_HOST, CacheIntegrityError, resolve_cache_directory
 
 
 def digest_file(path):
@@ -79,7 +79,7 @@ def raw_record(symbol, kind, row, start, end):
 class HistoricalDatasetIngestor:
     def __init__(self, reader, directory):
         self.reader = reader
-        self.directory = Path(directory).expanduser()
+        self.directory = resolve_cache_directory(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
 
     @staticmethod

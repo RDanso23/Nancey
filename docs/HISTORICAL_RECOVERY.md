@@ -13,6 +13,9 @@ deduplication and a checksum-verified compressed SQLite page cache. The shared
 SQLite budget and network-dispatch lock coordinate every historical process
 using the same cache directory. Tokens have capacity one; completion updates
 prevent reserved requests from arriving in a delayed burst.
+Relative cache and raw-dataset paths resolve against the application/repository
+root rather than the shell's launch directory. Explicit absolute paths remain
+supported; all cooperating processes must use the same configured cache.
 
 The defaults are 120 market-data requests/minute and 60 per endpoint. Provider
 headers can lower those limits, not increase configured limits. Retry-After
@@ -114,7 +117,7 @@ The separate historical-cache SQLite schema is managed by its module.
 
 ## Verification and Limits
 
-Local checks: 230 backend tests, including 25 new recovery cases; 8 frontend
+Local checks: 231 backend tests, including 26 new recovery cases; 8 frontend
 unit tests. Ruff, frontend type check/build, pip check and both dependency audits
 passed. Frontend lint is the repository's TypeScript check, not ESLint. Browser:
 monthly desktop/mobile passed; the Paper-control smoke safely skipped during

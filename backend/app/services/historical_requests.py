@@ -18,6 +18,13 @@ from filelock import FileLock, Timeout
 
 DATA_HOST = "https://data.alpaca.markets"
 HISTORICAL_PATH = re.compile(r"^/v2/stocks(?:/[A-Z0-9.\-]+)?/(bars|quotes|trades)$")
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+CACHE_ROOT = PACKAGE_ROOT.parent if PACKAGE_ROOT.name == "backend" else PACKAGE_ROOT
+
+
+def resolve_cache_directory(directory):
+    path = Path(directory).expanduser()
+    return (path if path.is_absolute() else CACHE_ROOT / path).resolve()
 
 
 class HistoricalRequestError(RuntimeError):
@@ -30,7 +37,7 @@ class CacheIntegrityError(HistoricalRequestError):
 
 class HistoricalRequestStore:
     def __init__(self, directory, now=time.time):
-        self.directory = Path(directory).expanduser()
+        self.directory = resolve_cache_directory(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         (self.directory / "locks").mkdir(exist_ok=True)
         self.path = self.directory / "requests.sqlite3"

@@ -25,6 +25,7 @@ from app.services.historical_requests import (
     HistoricalRequestManager,
     HistoricalRequestStore,
     header_delay,
+    resolve_cache_directory,
 )
 from app.services.model_provenance import verify_model_bundle
 from app.services.monthly_data import AlpacaHistoricalReader
@@ -405,6 +406,13 @@ def test_nanoseconds_never_round_availability_backwards():
 
 def test_429_reset_is_respected_even_without_remaining_header():
     assert header_delay(httpx.Headers({"X-RateLimit-Reset": "1010"}), 1000, throttled=True) == 10
+
+
+def test_shared_cache_location_does_not_depend_on_launch_directory(tmp_path, monkeypatch):
+    expected = resolve_cache_directory("historical-cache")
+    monkeypatch.chdir(tmp_path)
+    assert resolve_cache_directory("historical-cache") == expected
+    assert resolve_cache_directory(tmp_path) == tmp_path.resolve()
 
 
 def test_dataset_checksum_is_content_based_not_download_time():
