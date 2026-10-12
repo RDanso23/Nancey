@@ -89,6 +89,8 @@ class MonthlyHistoricalReplay:
             blockers.append(f"Real historical archive unavailable ({type(exc).__name__}). Need timestamped bars, quotes, trades for every frozen symbol/session and warmup; demo fallback prohibited.")
         if tape:
             m = tape.manifest
+            snapshot["data_manifest_sha256"] = fingerprint(m)
+            snapshot["data_file_checksums"] = copy.deepcopy(m.get("files", []))
             if m.get("source") not in {"alpaca", "licensed_archive"} or m.get("real_data") is not True:
                 blockers.append("Unverified or demo data cannot be used")
             if m.get("source") == "licensed_archive":
@@ -283,6 +285,8 @@ class MonthlyHistoricalReplay:
         if fingerprint(evidence_snapshot(alpha)) != self.record["freeze"]["evidence_hash"]:
             raise RuntimeError("Frozen Alpha learning evidence changed")
         await trader.tick()
+        if trader.status.state == PaperSessionState.HALTED:
+            raise RuntimeError("Frozen production emergency/risk halt reached; remaining month cannot silently resume")
         if trader.status.trades_today > self.record["freeze"]["daily_entry_cap"]:
             raise RuntimeError("Risk violation: daily trade cap exceeded")
         if fingerprint(evidence_snapshot(alpha)) != self.record["freeze"]["evidence_hash"]:

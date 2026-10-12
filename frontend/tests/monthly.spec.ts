@@ -10,7 +10,7 @@ test("monthly historical replay shows incomplete data honestly on desktop and ph
   await panel.getByLabel("Historical Month", { exact: true }).fill("2026-09");
   await panel.getByLabel("Monthly Starting Balance").fill("2000");
   await panel.getByRole("button", { name: "Start Monthly Replay" }).click();
-  await expect(panel.getByText("INCOMPLETE", { exact: true })).toBeVisible();
+  await expect(panel.locator(".pill")).toHaveText("INCOMPLETE");
   await expect(panel.getByText("INCOMPLETE - no complete-month profit estimate", { exact: true })).toBeVisible();
   await expect(panel.getByRole("link", { name: "Export Report" })).toBeVisible();
   const result = await (await request.get("/api/monthly-replay/export")).json();

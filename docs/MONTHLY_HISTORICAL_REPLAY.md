@@ -27,6 +27,10 @@ were optimized against September. Learning is frozen for all monthly scenarios.
 Production reuse is explicit: `build_v4_alpha_scanner`, `AlphaProfitV4RiskManager`,
 and `AlphaProfitV4PaperTrader`, not the older Basic/Replay trader. Shared trader
 time reads now use the broker's injected clock; normal paper retains its UTC clock.
+Browser smoke testing exposed an existing bootstrap scanner call to a missing
+Basic-provider `current_time` method. It now uses the established scanner clock
+fallback and America/New_York date for its daily authorization counter. This
+operational clock fix is disclosed; no September threshold optimization was performed.
 The monthly trader has no paper background task, external execution lease or
 external broker. Its dedicated controller ticks the frozen production cadence.
 
@@ -64,6 +68,13 @@ The separate CI availability probe requests one SIP bar/quote/trade sample for S
 for each of the 21 sessions. It uses GETs only at `data.alpaca.markets`, no order
 endpoints, and never prints secrets. **Samples do not establish full-symbol coverage,
 complete tape continuity or a valid profitability run.** Missing data remains explicit.
+
+The actual GitHub probe completed successfully at commit `6612030` (Actions run
+`38198230418`). All 21 SPY sessions returned a SIP bar, quote and trade sample,
+from September 1 through September 30. Its full secret-free availability artifact
+is retained in `docs/september-2026-availability/availability.json`. This confirms
+accessibility, not a complete tape or a profit estimate. No other symbols were
+probed, and no full strategy simulation was performed on these samples.
 
 ## Archive Contract
 

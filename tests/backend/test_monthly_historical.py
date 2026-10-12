@@ -12,7 +12,7 @@ import pytest
 from app.adapters.broker.monthly import MonthlyHistoricalBroker
 from app.adapters.market_data.monthly import HistoricalDataUnavailable, MonthlyTapeProvider
 from app.config import Settings
-from app.domain.enums import OrderStatus, OrderType
+from app.domain.enums import OrderStatus, OrderType, SignalDirection
 from app.domain.monthly import SCENARIOS, HistoricalEvent, MonthlyRequest, fingerprint
 from app.domain.monthly_performance import monthly_metrics
 from app.domain.schemas import Order, Quote, TradeJournalEntry
@@ -371,6 +371,7 @@ async def test_monthly_journal_balances_and_counters_isolated_from_all_other_mod
     assert not second.entries and not second.sessions
     a, b = MonthlyHistoricalBroker(make_tape(), 2000, SCENARIOS["baseline"]), MonthlyHistoricalBroker(make_tape(), 2000, SCENARIOS["baseline"])
     a.account.cash = 1000
+    assert a.account.mode.value == "monthly_historical_replay"
     assert b.account.cash == 2000 and not b.positions and not b.orders
 
 
@@ -409,6 +410,20 @@ async def test_production_trader_and_risk_reused_without_learning(tmp_path):
     alpha.record_shadow_outcome(observation_id="future", fingerprint="fixture", strategy="fixture", outcome_r=10)
     assert fingerprint(evidence_snapshot(alpha)) == before
     assert alpha is not run.runtime.alpha
+
+
+@pytest.mark.asyncio
+async def test_monthly_final_entry_gate_enforces_four_trades_even_if_config_is_six(tmp_path):
+    run = controller(tmp_path)
+    run.settings.nancy_max_trades_per_day = 6
+    await run.start(MonthlyRequest())
+    run._tape = make_tape()
+    run._build()
+    trader = run._active[3]
+    trader.status.state = "running"
+    trader.status.trades_today = 4
+    proposal = SimpleNamespace(symbol="MSFT", direction=SignalDirection.LONG, quote=(await run._tape.get_quote("MSFT")).model_copy(update={"source": "alpaca"}), data_freshness=SimpleNamespace(stale=False), freshness_by_feed={}, bar_data_timestamp=NOW - timedelta(seconds=1))
+    assert "Maximum trades/day reached" in trader._entry_rejections(proposal)
 
 
 @pytest.mark.asyncio
@@ -457,3 +472,26 @@ async def test_three_trade_winner_loser_expectancy_exactly_reconciles():
     assert metrics["reconciliation"]["reconciled"]
     broker.account.equity = 1999.09
     assert not monthly_metrics(broker, [], [])["reconciliation"]["reconciled"]
+
+
+def test_basic_scanner_bootstrap_uses_fallback_clock_and_new_york_day(monkeypatch):
+    from app.adapters.market_data.alpaca import AlpacaBasicProvider
+    from app.services.alpha_calibration import CalibratedAlphaMarketScanner
+    from app.services.alpha_discovery import DiscoveryAlphaMarketScanner
+    from app.services.alpha_profit_v4 import build_v4_alpha_scanner
+
+    settings = Settings(_env_file=None)
+    alpha = AlphaProfitV4Brain(settings)
+    provider = AlpacaBasicProvider(settings)
+    assert not hasattr(provider, "current_time")
+    scanner = build_v4_alpha_scanner(provider, settings, alpha)
+    clock = datetime(2026, 9, 2, 1, tzinfo=UTC)  # Still September 1 in New York.
+    monkeypatch.setattr("app.services.alpha_calibration.utc_now", lambda: clock)
+    monkeypatch.setattr(CalibratedAlphaMarketScanner, "_profit_quality_pass", lambda *args: True)
+    alpha.last_assessments["MSFT"] = SimpleNamespace(fingerprint="fixture")
+    monkeypatch.setattr(alpha, "profile_for", lambda *args: SimpleNamespace(state="watch", executed_samples=0, sample_size=0, rank_score=0))
+    monkeypatch.setattr(alpha, "rank_assessment", lambda *args: (.5, .2))
+    monkeypatch.setattr(alpha, "position_fraction", lambda *args: .1)
+    proposal = SimpleNamespace(symbol="MSFT", strategy="fixture", score=94, independent_confirmation_count=3, risk_meter=20, high_conviction_candidate=False, approval_reasons=[])
+    assert DiscoveryAlphaMarketScanner._profit_quality_pass(scanner, proposal)
+    assert scanner._bootstrap_authorization_day.isoformat() == "2026-09-01"

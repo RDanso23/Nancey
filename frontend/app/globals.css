@@ -1257,7 +1257,9 @@ h1 {
 .monthly-panel th, .monthly-panel td { padding: 10px 7px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .monthly-panel th { color: var(--muted); }
 .monthly-panel p { font-size: 12px; }
+.monthly-panel .practice-actions a { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 10px; min-height: 36px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: var(--surface); text-decoration: none; font-size: 12px; }
 .monthly-signal { padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
 .monthly-signal pre { overflow: auto; max-height: 260px; font-size: 11px; }
 .monthly-freeze { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 20px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 780px) { .monthly-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .monthly-charts, .monthly-tables { grid-template-columns: minmax(0, 1fr); } .monthly-panel h2 { font-size: 17px; } }
+@media (max-width: 780px) { .monthly-panel .practice-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } .monthly-panel .practice-actions button { width: 100%; } }

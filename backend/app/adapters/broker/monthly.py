@@ -14,7 +14,7 @@ from app.services.market_clock import EASTERN
 
 class MonthlyHistoricalBroker(PaperBroker):
     def __init__(self, tape, starting_equity: float, assumptions: ExecutionAssumptions):
-        super().__init__(starting_equity, mode=TradingMode.REPLAY_PRACTICE, now_provider=tape.current_time, stale_after_seconds=tape.settings.nancy_paper_stale_quote_seconds)
+        super().__init__(starting_equity, mode=TradingMode.MONTHLY_HISTORICAL_REPLAY, now_provider=tape.current_time, stale_after_seconds=tape.settings.nancy_paper_stale_quote_seconds)
         self.tape = tape
         self.assumptions = assumptions
         self.account.account_id = "monthly-historical-only"
