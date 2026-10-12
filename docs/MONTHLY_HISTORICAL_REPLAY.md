@@ -239,7 +239,8 @@ rules are extended. Production strategy/risk/scoring thresholds are unchanged.
 ## Verified Results
 
 Final local results:
-- Backend: **204 passed**. This includes **39 new monthly/API/clock tests**.
+- Backend: **205 passed**. This includes **40 new monthly/API/clock tests**.
+  The affected API subset also passed three consecutive runs (10 tests each).
 - Frontend units: **7 passed**, including 3 new monthly-contract tests.
 - Browser: **2 passed** during the closed-market smoke run. The final October 12
   rerun had **1 passed, 1 skipped**: monthly desktop/mobile replay passed; the
@@ -262,7 +263,7 @@ stop gaps and unfilled stop-limits, settled cash and week/month continuity,
 weekends/holidays/early closes, multiple positions, four-trade final admission,
 zero-trade days/daily counter resets, private journals/accounts, pause/step/halt,
 restart fail-closed state, API persistence/exports/live-lock separation, standalone
-probe regression and production snapshot feature parity. A three-trade accounting
+probe regression, database connection replacement and production snapshot feature parity. A three-trade accounting
 test proves +$16.20 / -$13.75 / -$13.75 must reconcile to **-$11.30**, not -$0.91.
 Those are test fixtures, not September results.
 
@@ -274,6 +275,11 @@ At implementation commit `9cc78add55700670a456da0c983c9897238e0806`, backend,
 historical-data-only, frozen-holdout and frozen-walk-forward CI jobs passed.
 The legacy alpha-real-replay job failed with Alpaca HTTP 429 on historical IEX
 bars. This external rate-limit failure is not reported as a passing historical run.
+The final artifact-only push also exposed an API-test teardown race: cancellation
+could replace SQLite's single in-memory connection and lose its schema. The API
+fixture now uses a private temporary database file, awaits replay task cleanup and
+always disposes its engine; a connection-invalidation regression test covers the
+failure. Production trading code and risk rules were not changed by this fix.
 The standalone September probe had a missing context-field regression after
 metadata enrichment; it was fixed and covered by an automated test. The original
 successful 21-session SIP artifact is retained; later probes also report any
