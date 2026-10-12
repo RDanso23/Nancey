@@ -176,6 +176,8 @@ async def test_blocked_account_fails_closed():
 
 def test_live_host_and_legacy_live_adapter_are_inaccessible():
     with pytest.raises(ValueError):
+        AlpacaBroker(Settings(_env_file=None, alpaca_paper_base_url="https://api.alpaca.markets"))
+    with pytest.raises(ValueError):
         AlpacaPaperBroker(
             Settings(_env_file=None, alpaca_paper_base_url="https://api.alpaca.markets")
         )

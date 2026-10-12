@@ -39,10 +39,12 @@ repository lint settings. Screenshot artifacts contain local demo accounts only.
 - `backend/app/services/trading_engine.py`
 - `backend/migrations/005_autonomous_control.sql`
 - `backend/pyproject.toml`
+- `docker-compose.yml`
 - `docs/PHASE10_AUTONOMY.md`
 - `docs/PHASE10_FILES.md`
 - `docs/phase10-desktop.png`
 - `docs/phase10-mobile.png`
+- `frontend/Dockerfile`
 - `frontend/app/autonomy.test.ts`
 - `frontend/app/autonomy.ts`
 - `frontend/app/components/AutonomyPanel.tsx`

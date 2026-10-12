@@ -222,11 +222,13 @@ continues to test Replay isolation, no look-ahead, stale data, market calendar a
   but only the SQLite ownership path was exercised locally.
 - The existing development dashboard has no production authentication. Keep it on a
   trusted machine/network; live trading remains inaccessible.
+- Docker Compose forwards frontend API requests to the backend service at build time;
+  a Docker image build was not exercised locally.
 
 ## Recorded Local Results
 
 - Baseline latest-main backend: 123 passed, 6 failed before changes.
-- Final backend: 164 passed, 0 failed (35 new parametrized cases plus the 129 existing cases).
+- Final backend: 165 passed, 0 failed (36 new parametrized cases plus the 129 existing cases).
 - Frontend unit tests: 4 passed in 2 files.
 - Playwright desktop/mobile controls: 1 passed, 0 failed, 0 skipped.
 - Python Ruff, frontend lint/typecheck, production Next.js build and pip check: passed.
@@ -243,3 +245,4 @@ multiple positions, stale/future/demo data, partial/rejected exits, cash/counter
 crashes after intent, Eastern daily resets, weekends/holidays/early closes, paused protective
 management, valid pyramiding, broker failures, account restrictions, duplicate/timeout
 handling, live-host locking, execution ownership and strategy-disable evidence isolation.
+Startup failure also shuts down execution before releasing exclusive backend ownership.

@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from urllib.parse import urlparse
 
 import httpx
 from app.adapters.broker.base import BrokerAdapter
@@ -16,8 +17,15 @@ class AlpacaBroker(BrokerAdapter):
         self.base_url = settings.alpaca_live_base_url if live else settings.alpaca_paper_base_url
         self.api_key = settings.alpaca_live_api_key if live else settings.alpaca_paper_api_key
         self.secret_key = settings.alpaca_live_secret_key if live else settings.alpaca_paper_secret_key
+        self._validate_paper_endpoint()
+
+    def _validate_paper_endpoint(self) -> None:
+        url = urlparse(self.base_url)
+        if self.live or (url.scheme, url.netloc, url.path.rstrip("/")) != ("https", "paper-api.alpaca.markets", "") or url.query or url.fragment:
+            raise ValueError("Legacy connectivity is paper-only; live endpoints remain locked")
 
     def _headers(self) -> dict[str, str]:
+        self._validate_paper_endpoint()
         if not self.api_key or not self.secret_key:
             raise RuntimeError("Alpaca credentials are not configured")
         return {
