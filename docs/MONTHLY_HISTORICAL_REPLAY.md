@@ -178,6 +178,11 @@ No paper/live/replay counters, balances, positions, journals or performance tabl
 are used for monthly results. Checkpoints survive crashes, but uncertain transient
 scanner/model state invalidates restart rather than silently resuming. Exact
 mid-run restart recovery is a remaining limitation.
+Large consolidated SIP month tapes also need a disk-partitioned/streaming archive
+adapter before operational deployment: the current archive loader keeps events in
+memory. Quote/print lookup is time-indexed and bar revisions cached, but memory
+and checkpoint/export size have not been validated on a complete 30-symbol SIP month.
+This is replay infrastructure, not a claim of completed ultra-realistic validation.
 
 ## Launch and Verification
 

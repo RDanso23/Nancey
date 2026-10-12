@@ -28,6 +28,7 @@ class MonthlyTapeProvider(MarketDataProvider):
         for event in self._events:
             self._by_key.setdefault((event.symbol, event.kind), []).append(event)
         self._times = {key: [e.available_at for e in rows] for key, rows in self._by_key.items()}
+        self._bar_cache = {}
 
     @classmethod
     def load(cls, settings, directory: Path, clock: datetime):
@@ -62,6 +63,18 @@ class MonthlyTapeProvider(MarketDataProvider):
         rows = self._by_key.get(key, [])
         return rows[:bisect_right(self._times.get(key, []), self.clock)]
 
+    def latest(self, symbol, kind, eligible=False):
+        key = (symbol, kind)
+        rows = self._by_key.get(key, [])
+        index = bisect_right(self._times.get(key, []), self.clock) - 1
+        allowed = {"R", "@"} if kind == "quote" else {"@"}
+        while index >= 0:
+            event = rows[index]
+            if not eligible or not set(event.payload.get("conditions", [])) - allowed:
+                return event
+            index -= 1
+        return None
+
     def halted(self, symbol, at=None):
         at = at or self.clock
         rows = [e for kind in ("halt", "resume") for e in self._by_key.get((symbol, kind), []) if e.available_at <= at]
@@ -69,8 +82,14 @@ class MonthlyTapeProvider(MarketDataProvider):
 
     def visible_bars(self, symbol):
         # Later revisions replace, rather than duplicate, an already completed interval.
+        index = bisect_right(self._times.get((symbol, "bar"), []), self.clock)
+        cached = self._bar_cache.get(symbol)
+        if cached and cached[0] == index:
+            return cached[1]
         intervals = {e.timestamp: e for e in self.visible(symbol, "bar")}
-        return [intervals[t] for t in sorted(intervals)]
+        rows = [intervals[t] for t in sorted(intervals)]
+        self._bar_cache[symbol] = (index, rows)
+        return rows
 
     async def capability(self):
         return DataCapability(mode=MarketDataMode.BASIC, full_consolidated_equities=self.manifest.get("feed") == "sip", status_label="Historical event archive", message="MONTHLY HISTORICAL ONLY; no synthetic feeds", checked_at=self.clock)
@@ -86,14 +105,9 @@ class MonthlyTapeProvider(MarketDataProvider):
         return list(row["symbols"])
 
     async def get_quote(self, symbol):
-        quotes, trades = self.visible(symbol, "quote"), self.visible(symbol, "trade")
-        if not quotes or not trades or self.halted(symbol):
+        q, t = self.latest(symbol, "quote", eligible=True), self.latest(symbol, "trade", eligible=True)
+        if q is None or t is None or self.halted(symbol):
             raise HistoricalDataUnavailable(f"{symbol}: quote/trade missing or halted")
-        quotes = [e for e in quotes if not set(e.payload.get("conditions", [])) - {"R", "@"}]
-        trades = [e for e in trades if not set(e.payload.get("conditions", [])) - {"@"}]
-        if not quotes or not trades:
-            raise HistoricalDataUnavailable(f"{symbol}: no firm quotes/regular prints")
-        q, t = quotes[-1], trades[-1]
         for name, event in (("quotes", q), ("trades", t)):
             threshold = self.settings.freshness_thresholds_seconds[name]
             if not 0 <= (self.clock - event.timestamp).total_seconds() <= threshold:
@@ -131,4 +145,9 @@ class MonthlyTapeProvider(MarketDataProvider):
         return completed[-limit:]
 
     def execution_events(self, start, end, symbol):
-        return [e for e in self._events if start < e.available_at <= end and e.symbol == symbol and e.kind in {"quote", "trade", "halt", "resume"}]
+        selected = []
+        for kind in ("quote", "trade", "halt", "resume"):
+            key = (symbol, kind)
+            times = self._times.get(key, [])
+            selected.extend(self._by_key.get(key, [])[bisect_right(times, start):bisect_right(times, end)])
+        return sorted(selected, key=lambda e: (e.available_at, e.timestamp, e.symbol, e.kind))

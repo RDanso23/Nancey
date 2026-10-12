@@ -99,10 +99,9 @@ class MonthlyHistoricalBroker(PaperBroker):
         await self.get_account()
 
     async def _event_fill(self, order, state, event):
-        quotes = self.tape.visible(order.symbol, "quote")
-        if not quotes:
+        quote = self.tape.latest(order.symbol, "quote")
+        if quote is None:
             return
-        quote = quotes[-1]
         p = quote.payload
         bid, ask = float(p["bid"]), float(p["ask"])
         if not 0 < bid <= ask or (self.now_provider() - quote.timestamp).total_seconds() > self.stale_after_seconds:
