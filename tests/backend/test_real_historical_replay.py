@@ -2,9 +2,10 @@ from datetime import date
 
 import httpx
 import pytest
+from pydantic import SecretStr
+
 from app.adapters.market_data.replay import HistoricalReplayProvider
 from app.config import Settings
-from pydantic import SecretStr
 
 
 @pytest.mark.asyncio

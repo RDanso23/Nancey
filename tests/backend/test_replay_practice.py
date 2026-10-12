@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+
 from app.adapters.market_data.replay import HistoricalReplayProvider
 from app.config import Settings
 from app.domain.enums import (

@@ -4,6 +4,7 @@ from math import isfinite
 from urllib.parse import urlparse
 
 import httpx
+
 from app.adapters.broker.paper import PaperBroker
 from app.config import Settings
 from app.domain.enums import OrderSide, OrderStatus, OrderType, TradingMode

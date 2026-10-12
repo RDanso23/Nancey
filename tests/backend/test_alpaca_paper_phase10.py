@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+
 from app.adapters.broker.alpaca import AlpacaBroker
 from app.adapters.broker.alpaca_paper import AlpacaPaperBroker, BrokerStateUncertain
 from app.adapters.market_data.alpaca import AlpacaBasicProvider, MarketDataUnavailable

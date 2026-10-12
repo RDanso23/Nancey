@@ -4,6 +4,8 @@ from datetime import UTC, date, datetime
 from typing import Any
 from uuid import uuid4
 
+from pydantic import BaseModel, Field
+
 from app.domain.enums import (
     AssetClass,
     DecisionReasonCode,
@@ -31,7 +33,6 @@ from app.domain.enums import (
     ValidationRunMode,
     ValidationStatus,
 )
-from pydantic import BaseModel, Field
 
 
 def utc_now() -> datetime:

@@ -1,8 +1,9 @@
 from datetime import UTC, datetime
 
+from sqlalchemy import desc, select
+
 from app.persistence.database import SessionLocal
 from app.persistence.models import AutonomousControlRecord, SystemEvent
-from sqlalchemy import desc, select
 
 
 class AutonomousRepository:

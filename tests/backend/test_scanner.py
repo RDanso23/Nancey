@@ -1,4 +1,5 @@
 import pytest
+
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
 from app.domain.risk import RiskManager

@@ -2,6 +2,7 @@ import asyncio
 from datetime import timedelta
 
 import pytest
+
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings

@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from urllib.parse import urlparse
 
 import httpx
+
 from app.adapters.broker.base import BrokerAdapter
 from app.config import Settings
 from app.domain.enums import OrderStatus, TradingMode

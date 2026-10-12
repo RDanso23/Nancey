@@ -2,6 +2,8 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from sqlalchemy import desc, func, select
+
 from app.domain.enums import JournalDecision, PaperSessionState, ReplaySessionState
 from app.domain.performance import completed_trade_ledger, opportunity_accounting
 from app.domain.schemas import (
@@ -37,7 +39,6 @@ from app.persistence.models import (
     ValidationRunRecord,
     WalkForwardRunRecord,
 )
-from sqlalchemy import desc, func, select
 
 
 class JournalRepository:

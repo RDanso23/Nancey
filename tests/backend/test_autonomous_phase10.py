@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
@@ -492,8 +493,9 @@ def test_strategy_disable_requires_real_completed_paper_evidence_and_many_sessio
 
 @pytest.mark.asyncio
 async def test_competing_backend_cannot_acquire_execution_lease(tmp_path):
-    from app.persistence.execution_lease import ExecutionLease
     from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.persistence.execution_lease import ExecutionLease
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'nancy.db'}")
     async with ExecutionLease(engine):

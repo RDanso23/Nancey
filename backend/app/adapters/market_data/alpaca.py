@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from math import sin
 
 import httpx
+
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
 from app.domain.enums import MarketDataMode

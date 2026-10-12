@@ -4,6 +4,7 @@ from math import sin
 
 import httpx
 import pandas as pd
+
 from app.adapters.market_data.alpaca import DEFAULT_SYMBOLS
 from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings

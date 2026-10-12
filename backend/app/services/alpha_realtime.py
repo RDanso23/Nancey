@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import structlog
 import websockets
+
 from app.domain.enums import PaperSessionState
 from app.services.alpha_brain import AlphaIntelligenceBrain
 from app.services.realtime_event_brain import RealtimeEventBrain
