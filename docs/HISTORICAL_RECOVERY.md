@@ -122,6 +122,10 @@ unit tests. Ruff, frontend type check/build, pip check and both dependency audit
 passed. Frontend lint is the repository's TypeScript check, not ESLint. Browser:
 monthly desktop/mobile passed; the Paper-control smoke safely skipped during
 the real open market. Screenshots are `monthly-desktop.png` / `monthly-mobile.png`.
+After the real market closed, the final browser rerun passed **both tests**,
+including Paper start/pause/resume/halt/stop and monthly account isolation.
+Final implementation SHA `6ee964fc368c06555f72d0cd0f52e1a328b89a70` passed
+backend, historical-data-only and read-only-recovery GitHub checks.
 
 Stress tests use mock HTTP, not a load test against Alpaca: four managers share
 80 requests under a 20/minute budget; four spawned processes send 32 requests
