@@ -8,6 +8,15 @@ class Base(DeclarativeBase):
     pass
 
 
+class MonthlyReplayRecord(Base):
+    __tablename__ = "monthly_replay_runs"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    state: Mapped[str] = mapped_column(String(32))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
 class AutonomousControlRecord(Base):
     __tablename__ = "autonomous_control"
 

@@ -1,0 +1,340 @@
+"""Frozen monthly replay orchestrator; never constructs an external broker."""
+
+import asyncio
+import copy
+import hashlib
+import subprocess
+from datetime import datetime, time, timedelta
+from itertools import pairwise
+from pathlib import Path
+from uuid import uuid4
+
+import pandas as pd
+
+from app.adapters.broker.monthly import MonthlyHistoricalBroker
+from app.adapters.market_data.monthly import MonthlyTapeProvider
+from app.domain.enums import PaperSessionState
+from app.domain.execution import ExecutionIntelligenceEngine
+from app.domain.monthly import SCENARIOS, canonical, fingerprint
+from app.domain.monthly_performance import monthly_metrics
+from app.domain.performance import opportunity_accounting
+from app.persistence.journal import AnalyticsEngine
+from app.persistence.monthly import MonthlyDecisionJournal, MonthlyRunRepository
+from app.services.alpha_profit_v4 import (
+    AlphaProfitV4PaperTrader,
+    AlphaProfitV4RiskManager,
+    build_v4_alpha_scanner,
+)
+from app.services.alpha_profit_v4_validation import WalkForwardAlphaProfitV4Brain
+from app.services.market_clock import EASTERN, MarketClock
+
+ROOT = Path(__file__).resolve().parents[3]
+EVIDENCE_KEYS = ("setup_stats", "strategy_stats", "_learned_trades", "shadow_setup_stats", "shadow_strategy_stats", "_learned_shadow_outcomes", "shadow_outcomes_recorded", "discovery_setup_stats", "discovery_strategy_stats", "discovery_global", "offline_setup_stats", "offline_strategy_stats", "_offline_seen", "offline_research_observations", "catalysts", "_seen_events")
+
+
+def evidence_snapshot(alpha):
+    result = {}
+    for key in (*EVIDENCE_KEYS, "_discovery_executed_ids"):
+        value = canonical(getattr(alpha, key, None))
+        if isinstance(value, dict):
+            value = {k: v for k, v in value.items() if v and (not isinstance(v, dict) or v.get("sample_size", 1) > 0)}
+        result[key] = value
+    return result
+
+
+def freeze_production(settings, alpha):
+    safe = settings.model_dump(mode="json", exclude={key for key in type(settings).model_fields if any(word in key.lower() for word in ("secret", "api_key", "password", "token"))})
+    source = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in (ROOT / "backend" / "app").rglob("*.py")}
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    evidence = evidence_snapshot(alpha)
+    return {"git_sha": sha, "settings_hash": fingerprint(safe), "settings": safe, "source_hash": fingerprint(source), "source_files": source, "evidence_hash": fingerprint(evidence), "evidence": evidence, "risk_profile": settings.nancy_risk_profile, "daily_entry_cap": min(4, settings.nancy_max_trades_per_day), "universe_rule": "SPY/QQQ + historical most-actives/movers + curated discovery fallback, frozen production ordering/limit", "parity": {"trader": "AlphaProfitV4PaperTrader", "risk": "AlphaProfitV4RiskManager", "scanner": "build_v4_alpha_scanner", "changes": ["Historical clock replaces wall time", "Offline event execution replaces broker execution", "All trade/shadow/offline learning frozen as requested", "Cash T+1 execution restriction; no leverage"], "known_production_limitations": ["Current scanner approximates daily/weekly trends from its existing intraday windows; preserved, not optimized", "Point-in-time dynamic screener membership requires an archived universe", "Current learned evidence requires availability proof predating September", "Historical options contracts unavailable; equities only; options-family technical signals are not option contract trades", "Historical regimes unavailable unless independently archived; never inferred from future day-end prices"]}}
+
+
+class MonthlyHistoricalReplay:
+    def __init__(self, runtime, repository=None):
+        self.runtime = runtime
+        self.settings = runtime.settings
+        self.repository = repository or MonthlyRunRepository()
+        self.record = None
+        self._task = None
+        self._lock = asyncio.Lock()
+        self._active = None
+
+    async def initialize(self):
+        self.record = await self.repository.latest()
+        if self.record and self.record["state"] in {"RUNNING", "PAUSED"}:
+            self.record["state"] = "INCOMPLETE"
+            self.record["blockers"].append("Backend restarted: checkpoint retained; exact transient scanner/model reproduction cannot be established. Explicit new run required.")
+            self.record["broker_orders_transmitted"] = 0
+            await self.repository.save(self.record)
+
+    def _sessions(self, request):
+        start, end = request.dates()
+        exchange = MarketClock(self.settings).calendar
+        return [{"date": d.date().isoformat(), "open": exchange.session_open(d).to_pydatetime(), "close": exchange.session_close(d).to_pydatetime()} for d in exchange.sessions_in_range(pd.Timestamp(start), pd.Timestamp(end))]
+
+    def _preflight(self, request):
+        snapshot = freeze_production(self.settings, self.runtime.alpha)
+        autonomy = getattr(self.runtime, "autonomy", None)
+        snapshot["strategy_controls"] = {"disabled": copy.deepcopy(autonomy.guard.disabled) if autonomy else {}, "schedule": autonomy.schedule.model_dump(mode="json") if autonomy else None}
+        sessions = self._sessions(request)
+        blockers = []
+        if request.dates()[1] >= datetime.now(EASTERN).date():
+            blockers.append("Requested month is not completely in the past")
+        tape = None
+        directory = Path(self.settings.nancy_monthly_archive_dir).expanduser() / request.month
+        try:
+            tape = MonthlyTapeProvider.load(self.settings, directory, sessions[0]["open"])
+        except (OSError, ValueError, KeyError) as exc:
+            blockers.append(f"Real historical archive unavailable ({type(exc).__name__}). Need timestamped bars, quotes, trades for every frozen symbol/session and warmup; demo fallback prohibited.")
+        if tape:
+            m = tape.manifest
+            if m.get("source") not in {"alpaca", "licensed_archive"} or m.get("real_data") is not True:
+                blockers.append("Unverified or demo data cannot be used")
+            if m.get("source") == "licensed_archive":
+                blockers.append("Non-Alpaca source requires an explicit production provenance adapter; source labels cannot be disguised")
+            if m.get("month") != request.month or not m.get("files") or not tape._events:
+                blockers.append("Archive month/files/tape do not cover requested run")
+            quality = m.get("quality", {})
+            for key in ("raw_unadjusted", "point_in_time_bars", "historical_halts_complete", "corporate_actions_complete"):
+                if quality.get(key) is not True:
+                    blockers.append(f"Historical capability missing: {key}")
+            if any(e.kind == "corporate_action" for e in tape._events):
+                blockers.append("Relevant corporate actions found: adjustment/entitlement handling unsupported; affected symbols must not be traded")
+            if m.get("universe_rule") != snapshot["universe_rule"]:
+                blockers.append("Historical universe selection does not reproduce frozen production rules")
+            proof = m.get("model_evidence", {})
+            try:
+                cutoff = datetime.fromisoformat(proof["available_at"])
+                if cutoff.tzinfo is None or cutoff > sessions[0]["open"] or proof["sha256"] != snapshot["evidence_hash"]:
+                    raise ValueError("invalid model provenance")
+            except (KeyError, ValueError, TypeError):
+                blockers.append("Frozen current Alpha model lacks a matching, pre-period evidence snapshot; future-trained/demo research cannot influence September")
+            for day in sessions:
+                members = m.get("universe", {}).get(day["date"], {})
+                try:
+                    availability = datetime.fromisoformat(members["available_at"])
+                    if availability.tzinfo is None or availability > day["open"] or not members["symbols"]:
+                        raise ValueError("future universe")
+                except (KeyError, ValueError, TypeError):
+                    blockers.append(f"{day['date']}: past-only production universe missing")
+                    continue
+                for symbol in members["symbols"]:
+                    for kind in ("bar", "quote", "trade"):
+                        rows = [e for e in tape._by_key.get((symbol, kind), []) if day["open"] <= e.timestamp < day["close"]]
+                        if not rows:
+                            blockers.append(f"{day['date']} {symbol}: missing {kind}")
+                        elif kind == "bar":
+                            expected = int((day["close"] - day["open"]).total_seconds() / 60)
+                            if len({e.timestamp for e in rows}) != expected:
+                                blockers.append(f"{day['date']} {symbol}: incomplete regular-session minute bars")
+                        else:
+                            limit = self.settings.freshness_thresholds_seconds["quotes" if kind == "quote" else "trades"]
+                            times = sorted({e.timestamp for e in rows})
+                            bounds = [day["open"], *times, day["close"]]
+                            if any((right - left).total_seconds() > limit and not tape.halted(symbol, left + timedelta(seconds=limit)) for left, right in pairwise(bounds)):
+                                blockers.append(f"{day['date']} {symbol}: {kind} continuity gap exceeds frozen freshness limit")
+                    previous = {e.timestamp.astimezone(EASTERN).date() for e in tape._by_key.get((symbol, "bar"), []) if e.available_at < day["open"]}
+                    if len(previous) < 20:
+                        blockers.append(f"{day['date']} {symbol}: missing 20-session real volume warmup")
+                    quotes = tape._by_key.get((symbol, "quote"), [])
+                    if any("bid_size_shares" not in q.payload or "ask_size_shares" not in q.payload for q in quotes):
+                        blockers.append(f"{symbol}: missing historical quote size normalization/provenance")
+            for e in tape._events:
+                if e.kind == "bar" and e.payload.get("availability_proven") is not True:
+                    blockers.append(f"{e.symbol}: minute-bar revision/availability evidence missing")
+                    break
+                if e.kind == "bar" and e.available_at < e.timestamp + timedelta(minutes=1):
+                    blockers.append(f"{e.symbol}: full bar available before candle completion")
+                    break
+            if callable(getattr(self.runtime.market_data, "get_news_events", None)):
+                blockers.append("Frozen production news feed is in use but matching point-in-time news adapter is unavailable")
+        else:
+            blockers.extend(["Historical halt and corporate-action coverage unavailable", "Historical production universe membership unavailable", "Pre-September current-model evidence provenance unavailable"])
+        return snapshot, sessions, tape, list(dict.fromkeys(blockers))
+
+    async def preflight(self, request):
+        snapshot, sessions, tape, blockers = self._preflight(request)
+        return {"ready": not blockers, "blockers": blockers, "freeze": snapshot, "sessions": canonical(sessions), "data": tape.manifest if tape else None}
+
+    async def start(self, request, auto_loop=True):
+        async with self._lock:
+            if self.record and self.record["state"] in {"RUNNING", "PAUSED"}:
+                raise ValueError("Stop the active monthly replay before starting another")
+            snapshot, sessions, tape, blockers = self._preflight(request)
+            names = list(SCENARIOS) if request.scenario == "all" else [request.scenario]
+            self.record = {"id": str(uuid4()), "mode": "MONTHLY_HISTORICAL_REPLAY", "state": "INCOMPLETE" if blockers else "RUNNING", "request": request.model_dump(), "freeze": snapshot, "blockers": blockers, "sessions": canonical(sessions), "session_index": 0, "simulated_clock": None, "broker_orders_transmitted": 0, "official_validation": "INVALID" if blockers else "NOT_OFFICIAL_RESEARCH", "scenarios": {name: {"state": "INCOMPLETE" if blockers else "PENDING", "assumptions": SCENARIOS[name].model_dump(), "metrics": None, "ending_balance": None, "net_pnl": None, "curve": [], "daily_reports": [], "risk_events": []} for name in names}, "limitations": ["Fees and slippage are disclosed estimates, not actual broker fees", "Quote/print liquidity does not reveal true queue position; conservative queue assumptions", "Historical sources must supply actual availability/revision times; final revised API bars alone do not prove no future leakage", "No options contract results, news/SEC/macro proxies or demo returns", "Restart checkpoints preserve account/journal but fail closed instead of silently restoring uncertain scanner state"]}
+            self._tape = tape
+            self._sessions_plan = sessions
+            self._frozen_alpha = copy.deepcopy(self.runtime.alpha)
+            self._frozen_settings = self.settings.model_copy(deep=True)
+            self._scenario_names = names
+            self._scenario_index = 0
+            self._active = None
+            await self.repository.save(self.record)
+            if not blockers and auto_loop:
+                self._task = asyncio.create_task(self._loop())
+            return self.status()
+
+    def status(self):
+        if not self.record:
+            return {"mode": "MONTHLY_HISTORICAL_REPLAY", "state": "IDLE", "scenarios": {}, "blockers": []}
+        # Keep the polling response bounded; complete audit data is available via export.
+        result = copy.deepcopy(self.record)
+        result.pop("checkpoint", None)
+        if result.get("freeze"):
+            result["freeze"] = {k: v for k, v in result["freeze"].items() if k not in {"evidence", "source_files", "settings"}}
+        for scenario in result["scenarios"].values():
+            scenario["curve"] = scenario.get("curve", [])[-500:]
+            scenario["journal"] = scenario.get("journal", [])[-30:]
+            scenario["fills"] = scenario.get("fills", [])[-30:]
+            scenario["orders"] = scenario.get("orders", [])[-30:]
+            if scenario.get("metrics"):
+                scenario["metrics"].pop("completed_trade_ledger", None)
+        return result
+
+    def _build(self):
+        name = self._scenario_names[self._scenario_index]
+        clock = self._sessions_plan[0]["open"]
+        tape = MonthlyTapeProvider(self._frozen_settings, self._tape.manifest, self._tape._events, clock)
+        alpha = WalkForwardAlphaProfitV4Brain(self._frozen_settings)
+        alpha.__dict__.update(copy.deepcopy(self._frozen_alpha.__dict__))
+        alpha.settings = self._frozen_settings
+        alpha.freeze_learning()
+        broker = MonthlyHistoricalBroker(tape, self.record["request"]["starting_balance"], SCENARIOS[name])
+        scanner = build_v4_alpha_scanner(tape, self._frozen_settings, alpha)
+        scanner.market_clock = tape
+        scanner.composite_engine.now_provider = tape.current_time
+        journal = MonthlyDecisionJournal(tape.current_time)
+        trader = AlphaProfitV4PaperTrader(settings=self._frozen_settings, broker=broker, market_data=tape, scanner=scanner, risk=AlphaProfitV4RiskManager(self._frozen_settings, alpha), execution=ExecutionIntelligenceEngine(), repository=journal, analytics=AnalyticsEngine(), alpha=alpha, auto_loop=False)
+        trader.require_real_data = True
+        controls = self.record["freeze"].get("strategy_controls", {})
+        async def strategy_policy(opportunity):
+            return "STRATEGY_DISABLED: frozen production policy" if opportunity.strategy in controls.get("disabled", {}) else None
+        trader.strategy_policy = strategy_policy
+        def entry_schedule():
+            schedule = controls.get("schedule")
+            if not schedule or not schedule["enabled"]:
+                return None
+            market = tape.status()
+            now = tape.current_time().astimezone(EASTERN)
+            start = datetime.combine(now.date(), time.fromisoformat(schedule["start_time"]), EASTERN)
+            end = min(datetime.combine(now.date(), time.fromisoformat(schedule["end_time"]), EASTERN), market.regular_close - timedelta(minutes=schedule["close_buffer_minutes"]))
+            return None if max(start, market.regular_open) <= now < end else "Market closed for frozen paper entry window"
+        trader.entry_schedule = entry_schedule
+        self._active = (name, tape, broker, trader, journal, alpha)
+        self.record["scenario"] = name
+        self.record["session_index"] = 0
+
+    async def step(self):
+        async with self._lock:
+            if not self.record or self.record["state"] not in {"RUNNING", "PAUSED"}:
+                return self.status()
+            try:
+                await self._tick()
+            except Exception as exc:  # noqa: BLE001 - data/state uncertainty invalidates this run
+                self.record["state"] = "INCOMPLETE"
+                self.record["official_validation"] = "INVALID"
+                self.record["blockers"].append(f"Fail closed: {type(exc).__name__}: {exc}")
+                if self._active:
+                    name, _, broker, trader, _, _ = self._active
+                    await broker.cancel_all_orders()
+                    trader.status.state = PaperSessionState.HALTED
+                    self.record["scenarios"][name]["state"] = "INCOMPLETE"
+                    self.record["scenarios"][name]["ending_balance"] = None
+                    self.record["scenarios"][name]["net_pnl"] = None
+            await self.repository.save(self.record)
+            return self.status()
+
+    async def _tick(self):
+        if self._active is None:
+            self._build()
+        name, tape, broker, trader, journal, alpha = self._active
+        day = self._sessions_plan[self.record["session_index"]]
+        result = self.record["scenarios"][name]
+        if not trader.status.session_id:
+            await trader.start()
+        if tape.current_time() >= day["close"]:
+            if trader.positions:
+                raise RuntimeError("Unfilled closing orders leave overnight exposure; frozen production forbids it")
+            account = await broker.get_account()
+            day_result = {"date": day["date"], "ending_equity": account.equity, "trades_used": trader.status.trades_today, "daily_pnl": account.day_pnl, "risk_events": list(trader.status.risk_events)}
+            result["daily_reports"].append(day_result)
+            if self.record["session_index"] + 1 == len(self._sessions_plan):
+                metrics = monthly_metrics(broker, list(journal.entries.values()), result["curve"])
+                if not metrics["reconciliation"]["reconciled"]:
+                    raise RuntimeError("Monthly ledger failed reconciliation")
+                result.update(state="COMPLETED", metrics=metrics, ending_balance=metrics["ending_balance"], net_pnl=metrics["net_pnl"])
+                self._scenario_index += 1
+                self._active = None
+                if self._scenario_index == len(self._scenario_names):
+                    self.record["state"] = "COMPLETED"
+                return
+            self.record["session_index"] += 1
+            day = self._sessions_plan[self.record["session_index"]]
+            tape.set_clock(day["open"])
+            # A risk/emergency halt never silently resumes on the next day.
+            if trader.status.state == PaperSessionState.HALTED:
+                raise RuntimeError("Frozen production risk halt remains latched; remaining month not executed")
+        for symbol in await tape.list_tradable_symbols():
+            if not tape.halted(symbol):
+                await tape.get_quote(symbol)
+                await tape.get_bars(symbol)
+        if fingerprint(evidence_snapshot(alpha)) != self.record["freeze"]["evidence_hash"]:
+            raise RuntimeError("Frozen Alpha learning evidence changed")
+        await trader.tick()
+        if trader.status.trades_today > self.record["freeze"]["daily_entry_cap"]:
+            raise RuntimeError("Risk violation: daily trade cap exceeded")
+        if fingerprint(evidence_snapshot(alpha)) != self.record["freeze"]["evidence_hash"]:
+            raise RuntimeError("Frozen Alpha evidence changed during a decision")
+        account = await broker.get_account()
+        metrics = monthly_metrics(broker, list(journal.entries.values()), result["curve"])
+        if not metrics["reconciliation"]["reconciled"]:
+            raise RuntimeError("Account/fill ledger mismatch")
+        result.update(state="RUNNING", account=account.model_dump(mode="json"), positions=[p.model_dump(mode="json") for p in trader.positions.values()], orders=[o.model_dump(mode="json") for o in broker.orders.values()], fills=copy.deepcopy(broker.fills), journal=[e.model_dump(mode="json") for e in journal.entries.values()], risk_events=list(trader.status.risk_events), trades_used=trader.status.trades_today, nancy_state=trader.status.nancy_state.value, risk=trader.risk.snapshot(account, await broker.get_positions(), trader.status.trades_today).model_dump(mode="json"), opportunities=[o.model_dump(mode="json") for o in trader.scanner.latest_snapshot.opportunities], opportunity_accounting=opportunity_accounting(list(journal.entries.values())).model_dump(mode="json"))
+        symbol = (await tape.list_tradable_symbols())[0]
+        result["chart"] = [b.model_dump(mode="json") for b in await tape.get_bars(symbol)]
+        result["chart_symbol"] = symbol
+        result["curve"].append({"date": day["date"], "timestamp": tape.current_time().isoformat(), "equity": account.equity})
+        self.record["simulated_clock"] = tape.current_time().isoformat()
+        self.record["checkpoint"] = {"broker": broker.snapshot_state(), "decision_journal": journal.dump(), "clock": tape.current_time().isoformat(), "evidence_hash": fingerprint(evidence_snapshot(alpha))}
+        interval = self._frozen_settings.nancy_paper_loop_interval_seconds
+        await broker.advance(min(day["close"], tape.current_time() + timedelta(seconds=interval)))
+
+    async def control(self, action):
+        async with self._lock:
+            if not self.record:
+                raise ValueError("No monthly run")
+            if action == "pause" and self.record["state"] == "RUNNING":
+                self.record["state"] = "PAUSED"
+            elif action == "resume" and self.record["state"] == "PAUSED":
+                self.record["state"] = "RUNNING"
+                if not self._task or self._task.done():
+                    self._task = asyncio.create_task(self._loop())
+            elif action in {"stop", "halt"} and self.record["state"] in {"RUNNING", "PAUSED"}:
+                self.record["state"] = "STOPPED" if action == "stop" else "HALTED"
+                self.record["official_validation"] = "INVALID"
+                self.record["blockers"].append("Month interrupted by user; no complete-month profitability result")
+                if self._active:
+                    await self._active[2].cancel_all_orders()
+                    self._active[3].status.state = PaperSessionState.HALTED
+            else:
+                raise ValueError("Action is not valid in current monthly state; emergency halt cannot resume")
+            await self.repository.save(self.record)
+            return self.status()
+
+    async def _loop(self):
+        while self.record and self.record["state"] in {"RUNNING", "PAUSED"}:
+            if self.record["state"] == "RUNNING":
+                await self.step()
+            speed = self.record["request"]["speed"]
+            delay = .001 if speed == "Instant" else self.settings.nancy_paper_loop_interval_seconds / int(speed[:-1])
+            await asyncio.sleep(delay if self.record["state"] == "RUNNING" else .2)
+
+    async def shutdown(self):
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass

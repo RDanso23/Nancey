@@ -1,5 +1,22 @@
 # Full Nancy
 
+## Monthly Historical Replay
+
+Practice now includes an isolated **Monthly Historical Replay** account, frozen
+production Alpha Profit V4 scanner/trader/risk logic, real archival quote/print
+execution, three deterministic cost scenarios, T+1 cash settlement, and JSON/CSV
+reports. There is no synthetic-data fallback and no external order transmission.
+
+**September 2026 is INCOMPLETE, not a reported profit or loss.** Local credentials,
+the complete historical archive, past-only universe/halts/corporate-action coverage
+and matching pre-period model provenance are not currently available. A read-only
+GitHub Actions job probes September SIP availability using repository secrets;
+sample availability is not a complete month or a profitability result.
+
+See [monthly replay operation, integrity and limitations](docs/MONTHLY_HISTORICAL_REPLAY.md).
+The existing Basic/demo Replay remains separate and is still pipeline testing only.
+Live trading remains locked.
+
 ## Phase 10: Autonomous Paper Trading
 
 Nancy now has a persistent, exchange-calendar-driven Paper Auto supervisor, verified

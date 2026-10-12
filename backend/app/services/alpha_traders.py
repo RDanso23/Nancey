@@ -46,7 +46,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
         market = self._market_status()
         if not market.orders_allowed:
             return {"action": "skipped", "reason": "market closed", "symbol": symbol}
-        self.status.last_tick_at = utc_now()
+        self.status.last_tick_at = self.now()
         self.broker.set_market_open(True)
         was_open = symbol in self.positions
         if was_open:
@@ -78,7 +78,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
 
     @serialized
     async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:
-        if self._cooldown_active(opportunity.symbol, utc_now()):
+        if self._cooldown_active(opportunity.symbol, self.now()):
             reason = "Alpha post-exit cooldown blocks immediate re-entry"
             await self._journal_rejection(opportunity, [reason])
             return {"action": "rejected", "symbol": opportunity.symbol, "reasons": [reason]}
@@ -126,7 +126,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
                 continue
             quote = await self.market_data.get_quote(symbol)
             bars = await self.market_data.get_bars(symbol, limit=30)
-            age = (utc_now() - quote.timestamp).total_seconds()
+            age = (self.now() - quote.timestamp).total_seconds()
             if age < 0 or age > self.settings.nancy_paper_stale_quote_seconds:
                 raise RuntimeError("Stale position-management quote")
             self.broker.set_quote(quote)
@@ -141,7 +141,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
                 managed.max_adverse_excursion,
                 (managed.low_water_mark - managed.entry_price) * managed.qty,
             )
-            plan = self.alpha.management_plan(managed, quote, bars)
+            plan = self.alpha.management_plan(managed, quote, bars, now=self.now())
             managed.stop_price = max(managed.stop_price, plan.stop_price)
             if plan.trailing_active:
                 managed.trailing_stop_price = max(managed.trailing_stop_price, plan.stop_price)
@@ -194,7 +194,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
     ) -> PositionManagementDecision:
         decision = await super()._exit_position(managed, reason)
         if managed.qty <= 0:
-            self._entry_cooldowns[managed.symbol] = utc_now()
+            self._entry_cooldowns[managed.symbol] = self.now()
         journal = await self._load_journal(managed.journal_id)
         if journal and journal.decision.value == "exited":
             self.alpha.record_trade(journal)
