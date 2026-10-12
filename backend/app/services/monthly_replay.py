@@ -75,6 +75,7 @@ class MonthlyHistoricalReplay:
 
     def _preflight(self, request):
         snapshot = freeze_production(self.settings, self.runtime.alpha)
+        snapshot["parity"]["changes"].append("Continuous historical week/month account baselines replace local PaperBroker daily P/L aliases")
         autonomy = getattr(self.runtime, "autonomy", None)
         snapshot["strategy_controls"] = {"disabled": copy.deepcopy(autonomy.guard.disabled) if autonomy else {}, "schedule": autonomy.schedule.model_dump(mode="json") if autonomy else None}
         sessions = self._sessions(request)

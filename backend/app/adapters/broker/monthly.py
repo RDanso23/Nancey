@@ -22,6 +22,8 @@ class MonthlyHistoricalBroker(PaperBroker):
         self.unsettled: list[dict] = []
         self.allocated: dict[str, float] = {}
         self.pending: dict[str, dict] = {}
+        self.week_key = self.now_provider().astimezone(EASTERN).date().isocalendar()[:2]
+        self.week_start_equity = starting_equity
 
     async def submit_order(self, order):
         async with self._order_lock:
@@ -36,9 +38,14 @@ class MonthlyHistoricalBroker(PaperBroker):
         return max(0, self.account.cash - sum(row["amount"] for row in self.unsettled))
 
     async def get_account(self):
+        week = self.now_provider().astimezone(EASTERN).date().isocalendar()[:2]
+        if week != self.week_key:
+            self.week_key = week
+            self.week_start_equity = self.account.equity
         account = await super().get_account()
         account.buying_power = round(self.settled_cash(), 2)
         account.month_pnl = round(account.equity - self.starting_equity, 2)
+        account.week_pnl = round(account.equity - self.week_start_equity, 2)
         # Entry fees on still-open shares belong to unrealized net P/L, not closed trades.
         open_fees = sum(row["entry_fees_remaining"] for row in self.book().values())
         account.unrealized_pnl = round(account.unrealized_pnl - open_fees, 2)
@@ -196,7 +203,7 @@ class MonthlyHistoricalBroker(PaperBroker):
         return {k: v for k, v in rows.items() if v["qty"] > 0}
 
     def snapshot_state(self):
-        return {**super().snapshot_state(), "fills": self.fills, "unsettled": self.unsettled, "allocated": self.allocated}
+        return {**super().snapshot_state(), "fills": self.fills, "unsettled": self.unsettled, "allocated": self.allocated, "week_key": self.week_key, "week_start_equity": self.week_start_equity}
 
     async def replace_order(self, order_id, order):
         raise RuntimeError("Historical replacement requires explicit cancel and new order")

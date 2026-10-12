@@ -188,9 +188,12 @@ async def test_t_plus_one_cash_continuity_and_profit_reconciliation():
     assert metrics["expectancy"] == pytest.approx(metrics["average_winner"])
     assert metrics["fees"] == sum(f["fees"] for f in broker.fills)
     cash = account.cash
+    broker.day_start_equity = account.equity
     tape.set_clock(NOW + timedelta(days=1))
     account = await broker.get_account()
     assert account.buying_power == round(cash, 2) and account.cash == cash
+    assert account.day_pnl == 0 and account.week_pnl > 0
+    assert account.month_pnl == metrics["net_pnl"]
 
 
 @pytest.mark.asyncio

@@ -39,6 +39,7 @@ Differences are recorded before execution:
 - Quote/print execution replaces current broker execution.
 - Trade, shadow and offline learning are frozen as requested.
 - Settled cash restricts buying power; no leverage or short sales.
+- True continuous week/month account baselines replace local PaperBroker's daily P/L aliases.
 - The existing scanner's daily/weekly intraday-window approximations remain unchanged.
 - Production dynamic universe history and learner provenance must be supplied.
 - Historical contract options execution is unsupported; stock technical
