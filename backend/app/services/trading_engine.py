@@ -1,3 +1,4 @@
+from app.adapters.broker.alpaca_paper import AlpacaPaperBroker
 from app.adapters.broker.base import BrokerAdapter
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider, AlpacaFullMarketProvider
@@ -49,6 +50,7 @@ from app.domain.schemas import (
 from app.domain.validation import BlindValidationEngine
 from app.persistence.journal import AnalyticsEngine, JournalRepository
 from app.services.alpha_profit_v4_validation import AlphaProfitV4BlindValidationEngine
+from app.services.autonomy import AutonomousSupervisor
 from app.services.market_clock import MarketClock
 from app.services.notifications import NotificationRouter
 from app.services.paper_session import AutonomousPaperTrader
@@ -63,7 +65,7 @@ class NancyRuntime:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.engine_state = EngineState.STARTING
-        self.trading_mode = TradingMode(settings.nancy_trading_mode)
+        self.trading_mode = TradingMode.PAPER
         self.market_data_mode = MarketDataMode(settings.nancy_market_data_mode)
         self.market_data: MarketDataProvider = self._build_market_data(self.market_data_mode)
         self.market_clock = MarketClock(settings)
@@ -71,6 +73,8 @@ class NancyRuntime:
             slippage_bps=settings.nancy_paper_slippage_bps,
             stale_after_seconds=settings.nancy_paper_stale_quote_seconds,
         )
+        if settings.nancy_paper_broker == "alpaca":
+            self.broker = AlpacaPaperBroker(settings)
         self.risk = RiskManager(settings)
         self.scanner: MarketScanner = build_default_scanner(self.market_data, settings)
         self.execution = ExecutionIntelligenceEngine()
@@ -99,12 +103,17 @@ class NancyRuntime:
             repository=self.repository,
         )
         self.validation = BlindValidationEngine(settings, self.repository)
+        self.autonomy = AutonomousSupervisor(self)
         self.engine_state = EngineState.READY
 
     async def initialize(self) -> None:
         if isinstance(self.broker, PaperBroker):
             await self.paper_session.reconcile_on_startup()
         await self.replay_session.reconcile_on_startup()
+        await self.autonomy.initialize()
+        await self.autonomy.pulse()
+        if self.settings.nancy_auto_start_paper_session and self.autonomy.health == "healthy" and self.paper_session.status.state == PaperSessionState.STOPPED:
+            await self.paper_session.start()
 
     def _build_market_data(self, mode: MarketDataMode) -> MarketDataProvider:
         if mode == MarketDataMode.FULL_MARKET:
@@ -132,7 +141,7 @@ class NancyRuntime:
             market_data=await self.market_data.capability(),
             turbo_enabled=self.settings.nancy_turbo_enabled,
             high_conviction_enabled=self.settings.nancy_high_conviction_enabled,
-            live_trading_enabled=self.settings.nancy_live_trading_enabled,
+            live_trading_enabled=False,
             paper_trades_used=paper_status.paper_trades_used,
             replay_trades_used=replay_status.replay_trades_used,
             live_trades_used=0,
@@ -145,7 +154,7 @@ class NancyRuntime:
         checks = [
             HealthCheck(name="api", ok=True, detail="FastAPI process responding"),
             HealthCheck(name="trading_engine", ok=self.engine_state != EngineState.HALTED, detail=self.engine_state),
-            HealthCheck(name="broker", ok=True, detail="Paper broker active"),
+            HealthCheck(name="broker", ok=self.autonomy.health == "healthy", detail=f"{self.settings.nancy_paper_broker}: {self.autonomy.health}"),
             HealthCheck(name="market_feed", ok=True, detail=(await self.market_data.capability()).message),
             HealthCheck(name="risk_engine", ok=True, detail="Risk limits configured"),
             HealthCheck(name="paper_session", ok=paper_status.state.value != "halted", detail=paper_status.state.value),
@@ -200,6 +209,7 @@ class NancyRuntime:
         return result
 
     async def pause(self) -> SystemStatus:
+        await self.autonomy.operator_hold()
         self.engine_state = EngineState.PAUSED
         await self.paper_session.pause()
         return await self.status()
@@ -219,6 +229,8 @@ class NancyRuntime:
     async def reduce_risk(self) -> dict[str, object]:
         if self.USER_REDUCED_RISK_BLOCKER not in self.system_blockers:
             self.system_blockers.append(self.USER_REDUCED_RISK_BLOCKER)
+        self.paper_session.status.entry_blockers = [self.USER_REDUCED_RISK_BLOCKER]
+        await self.paper_session._save_status(self.broker.account)
         await self.broker.cancel_all_orders()
         snapshot = await self.risk_snapshot()
         return {
@@ -231,9 +243,11 @@ class NancyRuntime:
         self.engine_state = EngineState.HALTED
         if self.USER_HALT_BLOCKER not in self.system_blockers:
             self.system_blockers.append(self.USER_HALT_BLOCKER)
-        await self.broker.cancel_all_orders()
         await self.paper_session.emergency_halt("User emergency halt")
-        closed = await self.broker.close_all_positions() if exit_positions else []
+        await self.autonomy.operator_hold()
+        closed = []
+        if exit_positions:
+            await self.paper_session._exit_all_positions("emergency_liquidation")
         return {
             "state": self.engine_state,
             "entry_orders_canceled": True,
@@ -284,9 +298,11 @@ class NancyRuntime:
 
     async def start_paper_session(self) -> PaperSessionStatus:
         self.engine_state = EngineState.READY
+        self.autonomy.bind()
         return await self.paper_session.start()
 
     async def stop_paper_session(self, generate_report: bool = True) -> EODReport | PaperSessionStatus:
+        await self.autonomy.operator_hold()
         return await self.paper_session.stop(generate_report)
 
     async def paper_session_status(self) -> PaperSessionStatus:
@@ -392,6 +408,8 @@ class NancyRuntime:
         return await self.validation.live_readiness()
 
     async def start_paper_validation(self, starting_balance: float = 2000.0) -> dict[str, object]:
+        if self.settings.nancy_paper_broker == "alpaca" or self.paper_session.positions:
+            raise ValueError("Cannot reset an external broker or an account with open positions")
         await self.paper_session.stop(generate_report=False)
         config = self.validation.config_freezer.freeze(
             starting_balance=starting_balance,

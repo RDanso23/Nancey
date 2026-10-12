@@ -23,6 +23,10 @@ DEFAULT_SYMBOLS = [
 ]
 
 
+class MarketDataUnavailable(RuntimeError):
+    pass
+
+
 class AlpacaBasicProvider(MarketDataProvider):
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -30,7 +34,7 @@ class AlpacaBasicProvider(MarketDataProvider):
         self._realtime_bars: dict[str, deque[Bar]] = {}
 
     def _headers(self) -> dict[str, str] | None:
-        if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
+        if not self.settings.is_paper_configured:
             return None
         return {
             "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value(),
@@ -61,6 +65,8 @@ class AlpacaBasicProvider(MarketDataProvider):
         return DEFAULT_SYMBOLS
 
     def update_realtime_quote(self, quote: Quote) -> None:
+        if self.settings.is_paper_configured:
+            quote.source = "alpaca"
         self._realtime_quotes[quote.symbol] = quote
 
     def realtime_quote_snapshot(self, symbol: str) -> Quote | None:
@@ -72,7 +78,7 @@ class AlpacaBasicProvider(MarketDataProvider):
             return
         quote.last = price
         quote.volume = max(quote.volume + max(size, 0), quote.volume)
-        quote.timestamp = timestamp
+        # A trade cannot refresh an old bid/ask timestamp.
 
     def seed_realtime_bars(self, symbol: str, bars: list[Bar]) -> None:
         bucket = deque(maxlen=240)
@@ -97,7 +103,7 @@ class AlpacaBasicProvider(MarketDataProvider):
         if quote is None:
             return None
         age = (datetime.now(tz=UTC) - quote.timestamp.astimezone(UTC)).total_seconds()
-        if age > self.settings.nancy_paper_stale_quote_seconds:
+        if age < 0 or age > self.settings.nancy_paper_stale_quote_seconds:
             return None
         return quote
 
@@ -123,7 +129,7 @@ class AlpacaBasicProvider(MarketDataProvider):
                     timeout=8,
                 ) as client:
                     response = await client.get(
-                        "/v2/stocks/quotes/latest",
+                        "/v2/stocks/snapshots",
                         params={
                             "symbols": ",".join(missing),
                             "feed": self.settings.nancy_realtime_market_data_feed,
@@ -131,9 +137,10 @@ class AlpacaBasicProvider(MarketDataProvider):
                         headers=headers,
                     )
                     response.raise_for_status()
-                    payload = response.json().get("quotes", {})
+                    payload = response.json()
                 for symbol in missing:
-                    item = payload.get(symbol, {})
+                    snapshot = payload.get(symbol, {})
+                    item = snapshot.get("latestQuote", {})
                     bid = float(item.get("bp") or 0)
                     ask = float(item.get("ap") or 0)
                     if bid and ask:
@@ -142,9 +149,10 @@ class AlpacaBasicProvider(MarketDataProvider):
                             bid=bid,
                             ask=ask,
                             last=round((bid + ask) / 2, 4),
-                            volume=250_000,
-                            avg_volume=500_000,
+                            volume=int(snapshot.get("dailyBar", {}).get("v") or 0),
+                            avg_volume=int(snapshot.get("prevDailyBar", {}).get("v") or 0),
                             timestamp=self._parse_market_timestamp(item.get("t")),
+                            source="alpaca",
                         )
                         quotes[symbol] = quote
                         self.update_realtime_quote(quote)
@@ -152,7 +160,8 @@ class AlpacaBasicProvider(MarketDataProvider):
                 pass
 
         for symbol in missing:
-            quotes.setdefault(symbol, self._demo_quote(symbol))
+            if symbol not in quotes and not headers:
+                quotes[symbol] = self._demo_quote(symbol)
         return quotes
 
     async def get_quote(self, symbol: str) -> Quote:
@@ -160,7 +169,9 @@ class AlpacaBasicProvider(MarketDataProvider):
         if cached is not None:
             return cached
         quotes = await self.get_quotes_bulk([symbol])
-        return quotes.get(symbol, self._demo_quote(symbol))
+        if symbol not in quotes:
+            raise MarketDataUnavailable(f"No timestamped quote for {symbol}")
+        return quotes[symbol]
 
     async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
         cached = list(self._realtime_bars.get(symbol, ()))
@@ -180,6 +191,8 @@ class AlpacaBasicProvider(MarketDataProvider):
             return bars
         if cached:
             return cached[-limit:]
+        if self.settings.is_paper_configured:
+            raise MarketDataUnavailable(f"No historical bars for {symbol}")
         return self._demo_bars(symbol, limit)
 
     async def _get_bars_rest(
@@ -228,7 +241,7 @@ class AlpacaBasicProvider(MarketDataProvider):
 
     def _parse_market_timestamp(self, value: str | None) -> datetime:
         if not value:
-            return datetime.now(tz=UTC)
+            raise MarketDataUnavailable("Missing provider timestamp")
         parsed = datetime.fromisoformat(value)
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=UTC)
@@ -246,6 +259,7 @@ class AlpacaBasicProvider(MarketDataProvider):
             last=last,
             volume=400_000 + int(intensity * 1_200_000),
             avg_volume=500_000,
+            source="demo",
         )
 
     def _demo_bars(self, symbol: str, limit: int) -> list[Bar]:

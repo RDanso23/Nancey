@@ -74,6 +74,7 @@ def add_outcomes(
     outcome_r: float,
     mfe_r: float,
     mae_r: float,
+    executed: bool = False,
 ) -> None:
     for _ in range(count):
         brain._record_discovery(
@@ -83,7 +84,7 @@ def add_outcomes(
             mfe_r=mfe_r,
             mae_r=mae_r,
             weight=1.0,
-            executed=False,
+            executed=executed,
         )
 
 
@@ -97,6 +98,7 @@ def test_profitable_deep_setup_promotes_to_champion() -> None:
         outcome_r=0.22,
         mfe_r=1.8,
         mae_r=-0.35,
+        executed=True,
     )
 
     profile = brain.profile_for("winner", "breakout")

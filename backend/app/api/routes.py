@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app.config import Settings, get_settings
+from app.domain.autonomy import ModeRequest, TradingSchedule
 from app.domain.schemas import (
     BacktestResult,
     BasicVsFullMarketComparisonResult,
@@ -35,6 +36,28 @@ router = APIRouter()
 
 def runtime_dep(settings: Settings = Depends(get_settings)) -> NancyRuntime:
     return get_runtime(settings)
+
+
+@router.get("/api/autonomy/status")
+async def autonomy_status(runtime: NancyRuntime = Depends(runtime_dep)):
+    return runtime.autonomy.status()
+
+
+@router.put("/api/autonomy/schedule")
+async def autonomy_schedule(schedule: TradingSchedule, runtime: NancyRuntime = Depends(runtime_dep)):
+    return await runtime.autonomy.configure(schedule)
+
+
+@router.get("/api/autonomy/events")
+async def autonomy_events(limit: int = Query(30, ge=1, le=100), runtime: NancyRuntime = Depends(runtime_dep)):
+    return await runtime.autonomy.repository.events(limit)
+
+
+@router.post("/api/autonomy/mode")
+async def autonomy_mode(request: ModeRequest, runtime: NancyRuntime = Depends(runtime_dep)):
+    if request.mode != "paper_auto":
+        raise HTTPException(status_code=409, detail="LIVE_LOCKED: Live Manual and Live Auto require future validated authorization; live orders remain disabled")
+    return runtime.autonomy.status()
 
 
 class EmergencyStopRequest(BaseModel):

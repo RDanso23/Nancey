@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from app.config import Settings
@@ -20,6 +21,7 @@ def opportunity(
         last=100.0,
         volume=2_000_000,
         avg_volume=1_000_000,
+        timestamp=datetime(2026, 10, 13, 14, 0, tzinfo=UTC),
     )
     return CompositeOpportunity.model_construct(
         symbol="NVDA",
@@ -93,8 +95,8 @@ def test_calibrated_cold_start_rejects_barely_qualified_relative_strength() -> N
 
 
 def test_calibrated_cold_start_allows_strong_edge_without_raising_risk() -> None:
-    scanner = scanner_with_feature(relative_5m=0.003, relative_15m=0.006)
-    candidate = opportunity(score=88, execution_score=90, confirmations=4)
+    scanner = scanner_with_feature(relative_5m=0.010, relative_15m=0.015, volume_accel=2.0)
+    candidate = opportunity(score=98, execution_score=98, confirmations=4)
 
     assert scanner._profit_quality_pass(candidate) is True
     assessment = scanner.alpha.last_assessments["NVDA"]

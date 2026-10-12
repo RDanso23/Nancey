@@ -32,6 +32,7 @@ class PaperBroker(BrokerAdapter):
         self.starting_equity = starting_equity
         self.peak_equity = starting_equity
         self.realized_pnl = 0.0
+        self.day_start_equity = starting_equity
         self.slippage_bps = slippage_bps
         self.stale_after_seconds = stale_after_seconds
         self.max_fill_participation = max_fill_participation
@@ -70,6 +71,8 @@ class PaperBroker(BrokerAdapter):
             "realized_pnl": self.realized_pnl,
             "client_order_ids": sorted(self.client_order_ids),
             "peak_equity": self.peak_equity,
+            "starting_equity": self.starting_equity,
+            "day_start_equity": self.day_start_equity,
         }
 
     def restore_state(self, state: dict[str, object]) -> None:
@@ -95,6 +98,8 @@ class PaperBroker(BrokerAdapter):
         self.peak_equity = float(
             state.get("peak_equity") or self.account.equity or self.starting_equity
         )
+        self.starting_equity = float(state.get("starting_equity") or self.starting_equity)
+        self.day_start_equity = float(state.get("day_start_equity") or self.starting_equity)
 
     async def get_account(self) -> AccountSnapshot:
         exposure = sum(position.qty * position.market_price for position in self.positions.values())
@@ -107,7 +112,7 @@ class PaperBroker(BrokerAdapter):
         self.account.realized_pnl = round(self.realized_pnl, 2)
         self.account.unrealized_pnl = round(unrealized, 2)
         self.account.open_pl = round(unrealized, 2)
-        self.account.day_pnl = round(self.realized_pnl + unrealized, 2)
+        self.account.day_pnl = round(equity - self.day_start_equity, 2)
         self.account.week_pnl = self.account.day_pnl
         self.account.month_pnl = self.account.day_pnl
         self.account.current_drawdown = round(drawdown, 2)
@@ -225,7 +230,9 @@ class PaperBroker(BrokerAdapter):
         return order
 
     async def cancel_order(self, order_id: str) -> None:
-        if order_id in self.orders:
+        if order_id in self.orders and self.orders[order_id].status not in {
+            OrderStatus.FILLED, OrderStatus.REJECTED, OrderStatus.CANCELED
+        }:
             self.orders[order_id].status = OrderStatus.CANCELED
 
     async def cancel_all_orders(self) -> None:
@@ -272,7 +279,7 @@ class PaperBroker(BrokerAdapter):
         if quote is None:
             return "No current quote available"
         age = (self.now_provider() - quote.timestamp).total_seconds()
-        if age > self.stale_after_seconds:
+        if age < 0 or age > self.stale_after_seconds:
             return "Stale quote rejected"
         if quote.bid <= 0 or quote.ask <= 0 or quote.last <= 0:
             return "Invalid quote rejected"

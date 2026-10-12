@@ -50,7 +50,7 @@ async def test_price_spike_updates_cache_and_emits_immediate_trigger():
     provider = AlpacaBasicProvider(settings)
     session = FakePaperSession()
     brain = RealtimeEventBrain(settings, provider, session)  # type: ignore[arg-type]
-    now = datetime.now(tz=UTC)
+    now = datetime.now(tz=UTC) - timedelta(seconds=3)
 
     await brain._handle_message(
         {"T": "q", "S": "NVDA", "bp": 99.95, "ap": 100.05, "t": now.isoformat()}

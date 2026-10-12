@@ -22,6 +22,7 @@ from app.services.alpha_brain import AlphaIntelligenceBrain
 from app.services.alpha_scanner import AlphaMarketScanner
 from app.services.paper_session import AutonomousPaperTrader
 from app.services.replay_session import ReplayPracticeTrader
+from app.services.serialization import serialized
 
 
 class AlphaPaperTrader(AutonomousPaperTrader):
@@ -37,6 +38,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
         minutes = float(getattr(self.settings, "nancy_alpha_reentry_cooldown_minutes", 30.0))
         return (now - exited_at).total_seconds() < minutes * 60
 
+    @serialized
     async def event_tick(self, symbol: str) -> dict[str, object]:
         """Fast path: manage/analyze the ticker that generated the real-time event first."""
         if self.status.state != PaperSessionState.RUNNING:
@@ -74,6 +76,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
         await self._save_status(await self.broker.get_account())
         return {"action": "event_tick", "symbol": symbol, "result": result}
 
+    @serialized
     async def _consider_entry(self, opportunity: CompositeOpportunity) -> dict[str, object]:
         if self._cooldown_active(opportunity.symbol, utc_now()):
             reason = "Alpha post-exit cooldown blocks immediate re-entry"
@@ -123,6 +126,9 @@ class AlphaPaperTrader(AutonomousPaperTrader):
                 continue
             quote = await self.market_data.get_quote(symbol)
             bars = await self.market_data.get_bars(symbol, limit=30)
+            age = (utc_now() - quote.timestamp).total_seconds()
+            if age < 0 or age > self.settings.nancy_paper_stale_quote_seconds:
+                raise RuntimeError("Stale position-management quote")
             self.broker.set_quote(quote)
             managed.current_price = quote.last
             managed.high_water_mark = max(managed.high_water_mark, quote.last)
@@ -187,9 +193,10 @@ class AlphaPaperTrader(AutonomousPaperTrader):
         reason: str,
     ) -> PositionManagementDecision:
         decision = await super()._exit_position(managed, reason)
-        self._entry_cooldowns[managed.symbol] = utc_now()
+        if managed.qty <= 0:
+            self._entry_cooldowns[managed.symbol] = utc_now()
         journal = await self._load_journal(managed.journal_id)
-        if journal:
+        if journal and journal.decision.value == "exited":
             self.alpha.record_trade(journal)
         return decision
 

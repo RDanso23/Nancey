@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from urllib.parse import urlparse
 
 import httpx
 
@@ -10,13 +11,22 @@ from app.domain.schemas import AccountSnapshot, Order, Position
 
 class AlpacaBroker(BrokerAdapter):
     def __init__(self, settings: Settings, live: bool = False):
+        if live:
+            raise RuntimeError("Live order connectivity remains locked")
         self.settings = settings
         self.live = live
         self.base_url = settings.alpaca_live_base_url if live else settings.alpaca_paper_base_url
         self.api_key = settings.alpaca_live_api_key if live else settings.alpaca_paper_api_key
         self.secret_key = settings.alpaca_live_secret_key if live else settings.alpaca_paper_secret_key
+        self._validate_paper_endpoint()
+
+    def _validate_paper_endpoint(self) -> None:
+        url = urlparse(self.base_url)
+        if self.live or (url.scheme, url.netloc, url.path.rstrip("/")) != ("https", "paper-api.alpaca.markets", "") or url.query or url.fragment:
+            raise ValueError("Legacy connectivity is paper-only; live endpoints remain locked")
 
     def _headers(self) -> dict[str, str]:
+        self._validate_paper_endpoint()
         if not self.api_key or not self.secret_key:
             raise RuntimeError("Alpaca credentials are not configured")
         return {
@@ -87,23 +97,7 @@ class AlpacaBroker(BrokerAdapter):
             return response.json()
 
     async def submit_order(self, order: Order) -> Order:
-        payload = {
-            "symbol": order.symbol,
-            "qty": str(order.qty),
-            "side": order.side.value,
-            "type": "limit" if order.limit_price else "market",
-            "time_in_force": "day",
-            "client_order_id": order.client_order_id,
-        }
-        if order.limit_price:
-            payload["limit_price"] = str(order.limit_price)
-        async with httpx.AsyncClient(base_url=self.base_url, timeout=10) as client:
-            response = await client.post("/v2/orders", json=payload, headers=self._headers())
-            response.raise_for_status()
-            item = response.json()
-        order.id = item.get("id", order.id)
-        order.status = OrderStatus.SUBMITTED
-        return order
+        raise RuntimeError("Use the verified AlpacaPaperBroker execution path")
 
     async def replace_order(self, order_id: str, order: Order) -> Order:
         async with httpx.AsyncClient(base_url=self.base_url, timeout=10) as client:

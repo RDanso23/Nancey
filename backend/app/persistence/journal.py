@@ -5,6 +5,7 @@ from uuid import uuid4
 from sqlalchemy import desc, func, select
 
 from app.domain.enums import JournalDecision, PaperSessionState, ReplaySessionState
+from app.domain.performance import completed_trade_ledger, opportunity_accounting
 from app.domain.schemas import (
     BasicVsFullMarketComparisonResult,
     EODReport,
@@ -69,6 +70,8 @@ class JournalRepository:
         if not record:
             return None
         payload = record.payload or {}
+        if payload.get("session_id"):
+            return PaperSessionStatus.model_validate(payload)
         return PaperSessionStatus(
             session_id=record.id,
             state=PaperSessionState(record.state),
@@ -94,11 +97,7 @@ class JournalRepository:
             record.trades_today = status.trades_today
             record.realized_pnl = status.realized_pnl
             record.risk_state = {"drawdown_mode": status.drawdown_mode.value}
-            record.payload = {
-                "risk_events": status.risk_events,
-                "last_action": status.last_action,
-                "broker_state": getattr(status, "broker_state", None),
-            }
+            record.payload = status.model_dump(mode="json")
             record.stopped_at = status.stopped_at
             record.updated_at = datetime.now(tz=UTC)
             await session.commit()
@@ -629,7 +628,8 @@ class AnalyticsEngine:
         journal: list[TradeJournalEntry],
         equity_curve: list[EquityCurvePoint],
     ) -> PerformanceMetrics:
-        exited = [entry for entry in journal if entry.decision == JournalDecision.EXITED]
+        ledger = {trade.journal_id: trade for trade in completed_trade_ledger(journal)}
+        exited = [entry.model_copy(update={"realized_pnl": ledger[entry.id].net_pnl}) for entry in journal if entry.id in ledger]
         rejected = [entry for entry in journal if entry.decision == JournalDecision.REJECTED]
         pnls = [entry.realized_pnl for entry in exited]
         wins = [pnl for pnl in pnls if pnl > 0]
@@ -689,7 +689,7 @@ class AnalyticsEngine:
             performance_by_confidence={key: round(value, 2) for key, value in confidence_ranges.items()},
             normal_vs_high_conviction=hc,
             rejected_opportunities={
-                "total": len(rejected),
+                "total": opportunity_accounting(journal).composite_opportunities_rejected,
                 "by_reason": dict(rejected_reasons),
             },
         )
@@ -704,7 +704,8 @@ class AnalyticsEngine:
         risk_events: list[str],
     ) -> EODReport:
         metrics = self.metrics(journal, equity_curve)
-        exited = [entry for entry in journal if entry.decision == JournalDecision.EXITED]
+        ledger = {trade.journal_id: trade for trade in completed_trade_ledger(journal)}
+        exited = [entry.model_copy(update={"realized_pnl": ledger[entry.id].net_pnl}) for entry in journal if entry.id in ledger]
         rejected = [entry for entry in journal if entry.decision == JournalDecision.REJECTED]
         best = max(exited, key=lambda entry: entry.realized_pnl, default=None)
         worst = min(exited, key=lambda entry: entry.realized_pnl, default=None)
@@ -724,7 +725,7 @@ class AnalyticsEngine:
             number_of_trades=len(exited),
             winners=len([entry for entry in exited if entry.realized_pnl > 0]),
             losers=len([entry for entry in exited if entry.realized_pnl < 0]),
-            rejected_setups=len(rejected),
+            rejected_setups=opportunity_accounting(journal).composite_opportunities_rejected,
             best_trade=best.model_dump(mode="json") if best else None,
             worst_trade=worst.model_dump(mode="json") if worst else None,
             normal_vs_high_conviction=metrics.normal_vs_high_conviction,

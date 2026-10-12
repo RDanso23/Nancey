@@ -1,5 +1,18 @@
 # Full Nancy
 
+## Phase 10: Autonomous Paper Trading
+
+Nancy now has a persistent, exchange-calendar-driven Paper Auto supervisor, verified
+Alpaca paper execution, risk profiles, crash-safe order intents, restart reconciliation,
+and an in-app event history. The existing Alpha Profit V4, composite scanner,
+Trend/Chart Intelligence, Replay and Validation architecture is preserved.
+
+See [Phase 10 operation and verification](docs/PHASE10_AUTONOMY.md) for the new API,
+migration, complete test results, screenshots, launch commands and limitations.
+
+**Live trading remains disabled. Live Manual and Live Auto are unavailable.**
+Automated pipeline tests demonstrate unattended simulated execution, not profitability.
+
 Full Nancy is a paper-first adaptive trading platform scaffold with a responsive PWA, FastAPI backend, broker and market-data abstractions, risk controls, strategy scoring, backtesting, and safety-gated live-trading architecture.
 
 Nancy does not guarantee profits. The weekly and monthly objectives are opportunity targets only; hard risk limits and data/legal safety always outrank profit targets.

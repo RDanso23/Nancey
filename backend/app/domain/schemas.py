@@ -98,6 +98,7 @@ class Order(BaseModel):
     slippage: float = 0.0
     submitted_quote_timestamp: datetime | None = None
     rejection_reason: str | None = None
+    extended_hours: bool = False
 
 
 class Quote(BaseModel):
@@ -108,6 +109,7 @@ class Quote(BaseModel):
     volume: int
     avg_volume: int
     timestamp: datetime = Field(default_factory=utc_now)
+    source: str = "unknown"
 
     @property
     def spread(self) -> float:
@@ -567,6 +569,11 @@ class PaperSessionStatus(BaseModel):
     daily_pnl: float = 0.0
     risk_events: list[str] = Field(default_factory=list)
     last_action: str = "idle"
+    trading_date: str | None = None
+    broker_state: dict[str, Any] = Field(default_factory=dict)
+    entry_blockers: list[str] = Field(default_factory=list)
+    halt_latched: bool = False
+    broker_kind: str = "local"
 
 
 class ReplayPracticeConfig(BaseModel):
@@ -935,3 +942,4 @@ class EODReport(BaseModel):
     emergency_halt_events: list[str] = Field(default_factory=list)
     best_setups: dict[str, float] = Field(default_factory=dict)
     learning: list[str] = Field(default_factory=list)
+    performance_reconciliation: PerformanceReconciliation | None = None
