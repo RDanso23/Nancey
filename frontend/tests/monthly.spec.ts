@@ -13,9 +13,14 @@ test("monthly historical replay shows incomplete data honestly on desktop and ph
   await expect(panel.locator(".pill")).toHaveText("INCOMPLETE");
   await expect(panel.getByText("INCOMPLETE - no complete-month profit estimate", { exact: true })).toBeVisible();
   await expect(panel.getByRole("link", { name: "Export Report" })).toBeVisible();
+  await panel.getByLabel("Validation Category").selectOption("RETROSPECTIVE");
+  await panel.getByRole("button", { name: "Start Monthly Replay" }).click();
+  await expect(panel.getByText("RETROSPECTIVE - TODAY'S FROZEN MODEL; NOT HISTORICALLY OUT-OF-SAMPLE", { exact: true })).toBeVisible();
   const result = await (await request.get("/api/monthly-replay/export")).json();
   expect(result.mode).toBe("MONTHLY_HISTORICAL_REPLAY");
   expect(result.broker_orders_transmitted).toBe(0);
+  expect(result.request.validation_category).toBe("RETROSPECTIVE");
+  expect(result.freeze.model_provenance.historically_out_of_sample).toBe(false);
   expect(result.scenarios.baseline.net_pnl).toBeNull();
   expect((await (await request.get("/api/account")).json()).cash).toBe(paperBefore.cash);
   expect((await (await request.get("/api/paper-session/status")).json()).trades_today).toBe(capacityBefore.trades_today);

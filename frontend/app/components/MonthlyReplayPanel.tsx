@@ -10,6 +10,7 @@ export default function MonthlyReplayPanel({ apiBase }: { apiBase: string }) {
   const [balance, setBalance] = useState("2000");
   const [speed, setSpeed] = useState<MonthlyRequest["speed"]>("Instant");
   const [scenario, setScenario] = useState<MonthlyRequest["scenario"]>("all");
+  const [category, setCategory] = useState<MonthlyRequest["validation_category"]>("HISTORICAL_AS_OF");
   const [selected, setSelected] = useState("baseline");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -28,7 +29,7 @@ export default function MonthlyReplayPanel({ apiBase }: { apiBase: string }) {
   async function command(action: string) {
     setBusy(true); setError(null);
     try {
-      const body = action === "start" ? monthlyPayload(month, balance, speed, scenario) : undefined;
+      const body = action === "start" ? monthlyPayload(month, balance, speed, scenario, category) : undefined;
       const response = await fetch(`${apiBase}/api/monthly-replay/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
       const next = await response.json();
       if (!response.ok) throw new Error(typeof next.detail === "string" ? next.detail : "Monthly replay command failed");
@@ -44,11 +45,13 @@ export default function MonthlyReplayPanel({ apiBase }: { apiBase: string }) {
   return <section id="monthly-practice" className="practice-panel monthly-panel panel-anchor" aria-label="Monthly Historical Replay">
     <div className="practice-header"><div><p className="eyebrow">Practice / Performance Lab</p><h2><CalendarClock size={22} /> Monthly Historical Replay</h2></div><span className={`pill ${status?.state === "INCOMPLETE" ? "warning" : running ? "good" : "data"}`}>{status?.state ?? "CONNECTING"}</span></div>
     <p className="monthly-mode">HISTORICAL SIMULATION ACCOUNT <span>No Paper or Live broker orders</span><span>Viewing {selected} / {active?.state ?? "Not started"}</span></p>
+    <p className="monthly-mode">{(status?.request?.validation_category ?? category) === "RETROSPECTIVE" ? "RETROSPECTIVE - TODAY'S FROZEN MODEL; NOT HISTORICALLY OUT-OF-SAMPLE" : "HISTORICAL-AS-OF - VERIFIED PRE-PERIOD MODEL REQUIRED"}</p>
     <form className="practice-controls" onSubmit={(event) => { event.preventDefault(); void command("start"); }}>
       <label><span>Historical Month</span><input aria-label="Historical Month" type="month" required value={month} onChange={e => setMonth(e.target.value)} disabled={running || paused} /></label>
       <label><span>Starting Balance</span><input aria-label="Monthly Starting Balance" type="number" min={100} max={1000000} step={100} required value={balance} onChange={e => setBalance(e.target.value)} disabled={running || paused} /></label>
       <label><span>Replay Speed</span><select aria-label="Monthly Replay Speed" value={speed} onChange={e => setSpeed(e.target.value as MonthlyRequest["speed"])} disabled={running || paused}>{["1x", "5x", "20x", "Instant"].map(v => <option key={v}>{v}</option>)}</select></label>
       <label><span>Execution Scenario</span><select aria-label="Execution Scenario" value={scenario} onChange={e => setScenario(e.target.value as MonthlyRequest["scenario"])} disabled={running || paused}><option value="all">All Three</option><option value="baseline">Baseline</option><option value="adverse">Adverse</option><option value="favorable">Favorable</option></select></label>
+      <label><span>Validation Category</span><select aria-label="Validation Category" value={category} onChange={e => setCategory(e.target.value as MonthlyRequest["validation_category"])} disabled={running || paused}><option value="HISTORICAL_AS_OF">Historical-As-Of</option><option value="RETROSPECTIVE">Retrospective</option></select></label>
       <button className="button primary" disabled={busy || running || paused} type="submit"><Play size={16} /> Start Monthly Replay</button>
     </form>
     <div className="practice-actions">

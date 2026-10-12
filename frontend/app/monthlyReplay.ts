@@ -1,4 +1,4 @@
-export type MonthlyRequest = { month: string; starting_balance: number; speed: "1x" | "5x" | "20x" | "Instant"; scenario: "baseline" | "adverse" | "favorable" | "all" };
+export type MonthlyRequest = { month: string; starting_balance: number; speed: "1x" | "5x" | "20x" | "Instant"; scenario: "baseline" | "adverse" | "favorable" | "all"; validation_category?: "HISTORICAL_AS_OF" | "RETROSPECTIVE" };
 export type MonthlyScenario = {
   state: string; ending_balance: number | null; net_pnl: number | null;
   account?: { equity: number; day_pnl: number; current_drawdown: number; buying_power: number };
@@ -18,11 +18,12 @@ export type MonthlyStatus = {
   freeze?: { git_sha: string; settings_hash: string; evidence_hash: string; risk_profile: string };
   scenarios: Record<string, MonthlyScenario>; broker_orders_transmitted?: number; official_validation?: string;
 };
-export function monthlyPayload(month: string, balance: string, speed: MonthlyRequest["speed"], scenario: MonthlyRequest["scenario"]): MonthlyRequest {
+export function monthlyPayload(month: string, balance: string, speed: MonthlyRequest["speed"], scenario: MonthlyRequest["scenario"], category?: MonthlyRequest["validation_category"]): MonthlyRequest {
   const value = Number(balance);
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error("Choose a historical month");
   if (!Number.isFinite(value) || value < 100 || value > 1000000) throw new Error("Starting balance must be $100 to $1,000,000");
-  return { month, starting_balance: value, speed, scenario };
+  if (category && !["HISTORICAL_AS_OF", "RETROSPECTIVE"].includes(category)) throw new Error("Invalid validation category");
+  return { month, starting_balance: value, speed, scenario, ...(category ? { validation_category: category } : {}) };
 }
 export function historicalMoney(value: number | null | undefined): string {
   return value == null ? "Unavailable" : value.toLocaleString("en-US", { style: "currency", currency: "USD" });

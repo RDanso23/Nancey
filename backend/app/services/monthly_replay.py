@@ -77,6 +77,13 @@ class MonthlyHistoricalReplay:
 
     def _preflight(self, request):
         snapshot = freeze_production(self.settings, self.runtime.alpha)
+        snapshot["validation_category"] = request.validation_category
+        snapshot["model_provenance"] = {
+            "category": request.validation_category,
+            "historically_out_of_sample": False,
+            "authentic_preperiod_model_recovered": False,
+            "warning": "Today's frozen model may contain post-period training; retrospective research only" if request.validation_category == "RETROSPECTIVE" else "Independent matching pre-period artifact and training provenance required",
+        }
         snapshot["production_universe"] = {"curated_definition": list(DISCOVERY_SYMBOLS), "selection_limit": self.settings.nancy_realtime_symbol_limit, "requires_historical_screener": self.settings.is_paper_configured, "provider": type(self.runtime.market_data).__name__, "market_data_mode": self.settings.nancy_market_data_mode}
         snapshot["parity"]["changes"].append("Continuous historical week/month account baselines replace local PaperBroker daily P/L aliases")
         autonomy = getattr(self.runtime, "autonomy", None)
@@ -118,7 +125,10 @@ class MonthlyHistoricalReplay:
                 if cutoff.tzinfo is None or cutoff > sessions[0]["open"] or proof["sha256"] != snapshot["evidence_hash"]:
                     raise ValueError("invalid model provenance")
             except (KeyError, ValueError, TypeError):
-                blockers.append("Frozen current Alpha model lacks a matching, pre-period evidence snapshot; future-trained/demo research cannot influence September")
+                if request.validation_category == "HISTORICAL_AS_OF":
+                    blockers.append("Frozen current Alpha model lacks a matching, pre-period evidence snapshot; future-trained/demo research cannot influence September")
+            if request.validation_category == "HISTORICAL_AS_OF":
+                blockers.append("Independent model artifact/training provenance not recovered; self-declared hashes/timestamps cannot establish Historical-As-Of authenticity")
             for day in sessions:
                 members = m.get("universe", {}).get(day["date"], {})
                 try:
@@ -161,7 +171,9 @@ class MonthlyHistoricalReplay:
             if callable(getattr(self.runtime.market_data, "get_news_events", None)):
                 blockers.append("Frozen production news feed is in use but matching point-in-time news adapter is unavailable")
         else:
-            blockers.extend(["Historical halt and corporate-action coverage unavailable", "Historical production universe membership unavailable", "Pre-September current-model evidence provenance unavailable"])
+            blockers.extend(["Historical halt and corporate-action coverage unavailable", "Historical production universe membership unavailable"])
+            if request.validation_category == "HISTORICAL_AS_OF":
+                blockers.append("Pre-September current-model evidence provenance unavailable")
         return snapshot, sessions, tape, list(dict.fromkeys(blockers))
 
     async def preflight(self, request):

@@ -13,4 +13,8 @@ describe("Monthly historical controls", () => {
     for (const value of ["NaN", "Infinity", "-1", "0", "1000001"]) expect(() => monthlyPayload("2026-09", value, "5x", "adverse")).toThrow();
     expect(() => monthlyPayload("2026-13", "2000", "20x", "baseline")).toThrow();
   });
+  it("labels retrospective separately without changing capital or execution settings", () => {
+    expect(monthlyPayload("2026-09", "2000", "Instant", "all", "RETROSPECTIVE")).toEqual({ month: "2026-09", starting_balance: 2000, speed: "Instant", scenario: "all", validation_category: "RETROSPECTIVE" });
+    expect(monthlyPayload("2026-09", "2000", "Instant", "all", "HISTORICAL_AS_OF").validation_category).toBe("HISTORICAL_AS_OF");
+  });
 });

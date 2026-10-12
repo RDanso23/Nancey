@@ -1,16 +1,11 @@
 name: Alpha Discovery V3 Holdout
 
 on:
-  pull_request:
-    paths:
-      - 'backend/app/services/alpha_discovery.py'
-      - 'backend/app/services/alpha_discovery_validation.py'
-      - 'backend/app/services/alpha_runtime.py'
-      - 'backend/app/services/alpha_validation.py'
-      - 'backend/app/config.py'
-      - 'tests/backend/test_alpha_discovery.py'
-      - '.github/workflows/alpha-discovery-v3-holdout.yml'
   workflow_dispatch:
+
+concurrency:
+  group: alpaca-historical-network
+  cancel-in-progress: false
 
 jobs:
   frozen-walk-forward:
@@ -19,6 +14,7 @@ jobs:
       run:
         working-directory: backend
     env:
+      NANCY_HISTORICAL_CACHE_DIR: ${{ github.workspace }}/historical-cache
       ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
       ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
       NANCY_REPLAY_HISTORICAL_SOURCE: alpaca
@@ -30,6 +26,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        if: github.event.repository.private
+        with:
+          path: historical-cache
+          key: alpaca-historical-cache-v1-${{ github.run_id }}
+          restore-keys: alpaca-historical-cache-v1-
 
       - name: Set up Python
         uses: actions/setup-python@v5

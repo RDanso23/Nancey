@@ -7,6 +7,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     nancy_monthly_archive_dir: str = "historical-archives"
+    nancy_historical_cache_dir: str = "historical-cache"
+    nancy_historical_data_rpm: int = Field(default=120, ge=1, le=10000)
+    nancy_historical_endpoint_rpm: int = Field(default=60, ge=1, le=10000)
+    nancy_historical_max_retries: int = Field(default=5, ge=0, le=8)
+    nancy_historical_max_wait_seconds: float = Field(default=300, ge=1, le=3600)
     model_config = SettingsConfigDict(
         env_file=(".env.example", ".env"),
         env_prefix="",

@@ -40,6 +40,7 @@ class MonthlyRequest(BaseModel):
     starting_balance: float = Field(default=2000, ge=100, le=1_000_000, allow_inf_nan=False)
     speed: Literal["1x", "5x", "20x", "Instant"] = "Instant"
     scenario: Literal["baseline", "adverse", "favorable", "all"] = "all"
+    validation_category: Literal["HISTORICAL_AS_OF", "RETROSPECTIVE"] = "HISTORICAL_AS_OF"
 
     @field_validator("month")
     @classmethod

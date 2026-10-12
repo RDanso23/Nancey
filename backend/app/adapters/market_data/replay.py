@@ -1,6 +1,7 @@
 import asyncio
 from datetime import UTC, date, datetime, timedelta
 from math import sin
+from tempfile import TemporaryDirectory
 
 import httpx
 import pandas as pd
@@ -10,6 +11,11 @@ from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
 from app.domain.enums import MarketDataMode
 from app.domain.schemas import Bar, DataCapability, MarketSessionStatus, Quote
+from app.services.historical_requests import (
+    DATA_HOST,
+    HistoricalRequestManager,
+    HistoricalRequestStore,
+)
 from app.services.market_clock import EASTERN, MarketClock
 
 
@@ -280,16 +286,20 @@ class HistoricalReplayProvider(MarketDataProvider):
             }
             total = 0
             page_token: str | None = None
+            seen_tokens = set()
+            params["asof"] = self.replay_date.isoformat()
+            temporary = TemporaryDirectory() if self._transport else None
             async with httpx.AsyncClient(
                 base_url=self.settings.alpaca_market_data_base_url,
                 timeout=30,
                 transport=self._transport,
             ) as client:
+                manager = HistoricalRequestManager(self.settings, client, store=HistoricalRequestStore(temporary.name) if temporary else None)
                 while True:
                     request_params = dict(params)
                     if page_token:
                         request_params["page_token"] = page_token
-                    response = await client.get("/v2/stocks/bars", params=request_params, headers=headers)
+                    response = await manager.get(DATA_HOST + "/v2/stocks/bars", params=request_params, headers=headers)
                     try:
                         response.raise_for_status()
                     except httpx.HTTPStatusError as exc:
@@ -324,6 +334,12 @@ class HistoricalReplayProvider(MarketDataProvider):
                     page_token = payload.get("next_page_token")
                     if not page_token:
                         break
+                    if page_token in seen_tokens:
+                        raise RuntimeError("Historical pagination repeated; incomplete data; no demo fallback")
+                    seen_tokens.add(page_token)
+                await manager.close()
+            if temporary:
+                temporary.cleanup()
             for symbol in DEFAULT_SYMBOLS:
                 self._bars_by_symbol[symbol].sort(key=lambda bar: bar.timestamp)
             if total == 0:
