@@ -20,6 +20,7 @@ from app.domain.monthly_performance import monthly_metrics
 from app.domain.performance import opportunity_accounting
 from app.persistence.journal import AnalyticsEngine
 from app.persistence.monthly import MonthlyDecisionJournal, MonthlyRunRepository
+from app.services.alpha_discovery import DISCOVERY_SYMBOLS
 from app.services.alpha_profit_v4 import (
     AlphaProfitV4PaperTrader,
     AlphaProfitV4RiskManager,
@@ -75,6 +76,7 @@ class MonthlyHistoricalReplay:
 
     def _preflight(self, request):
         snapshot = freeze_production(self.settings, self.runtime.alpha)
+        snapshot["production_universe"] = {"curated_definition": list(DISCOVERY_SYMBOLS), "selection_limit": self.settings.nancy_realtime_symbol_limit, "requires_historical_screener": self.settings.is_paper_configured, "provider": type(self.runtime.market_data).__name__, "market_data_mode": self.settings.nancy_market_data_mode}
         snapshot["parity"]["changes"].append("Continuous historical week/month account baselines replace local PaperBroker daily P/L aliases")
         autonomy = getattr(self.runtime, "autonomy", None)
         snapshot["strategy_controls"] = {"disabled": copy.deepcopy(autonomy.guard.disabled) if autonomy else {}, "schedule": autonomy.schedule.model_dump(mode="json") if autonomy else None}
@@ -91,6 +93,7 @@ class MonthlyHistoricalReplay:
         if tape:
             m = tape.manifest
             snapshot["data_manifest_sha256"] = fingerprint(m)
+            snapshot["historical_feed"] = m.get("feed")
             snapshot["data_file_checksums"] = copy.deepcopy(m.get("files", []))
             if m.get("source") not in {"alpaca", "licensed_archive"} or m.get("real_data") is not True:
                 blockers.append("Unverified or demo data cannot be used")
