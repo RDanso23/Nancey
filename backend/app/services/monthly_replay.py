@@ -273,6 +273,7 @@ class MonthlyHistoricalReplay:
                 if not metrics["reconciliation"]["reconciled"]:
                     raise RuntimeError("Monthly ledger failed reconciliation")
                 result.update(state="COMPLETED", metrics=metrics, ending_balance=metrics["ending_balance"], net_pnl=metrics["net_pnl"])
+                result["session_index"] = len(self._sessions_plan)
                 self._scenario_index += 1
                 self._active = None
                 if self._scenario_index == len(self._scenario_names):
@@ -305,6 +306,8 @@ class MonthlyHistoricalReplay:
         symbol = (await tape.list_tradable_symbols())[0]
         result["chart"] = [b.model_dump(mode="json") for b in await tape.get_bars(symbol)]
         result["chart_symbol"] = symbol
+        result["simulated_clock"] = tape.current_time().isoformat()
+        result["session_index"] = self.record["session_index"]
         result["curve"].append({"date": day["date"], "timestamp": tape.current_time().isoformat(), "equity": account.equity})
         self.record["simulated_clock"] = tape.current_time().isoformat()
         self.record["checkpoint"] = {"broker": broker.snapshot_state(), "decision_journal": journal.dump(), "clock": tape.current_time().isoformat(), "evidence_hash": fingerprint(evidence_snapshot(alpha))}

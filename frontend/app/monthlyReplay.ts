@@ -8,6 +8,7 @@ export type MonthlyScenario = {
   curve: { timestamp: string; date: string; equity: number }[];
   chart?: { timestamp: string; close: number }[]; chart_symbol?: string;
   trades_used?: number; nancy_state?: string;
+  simulated_clock?: string; session_index?: number;
   risk?: { score: number; level: string; daily_loss_remaining: number; portfolio_exposure: number };
   metrics?: { total_trades: number; winning_trades: number; losing_trades: number; win_rate: number | null; profit_factor: number | null; expectancy: number | null; fees: number; slippage: number; sample_warning: string; reconciliation: { reconciled: boolean } } | null;
 };

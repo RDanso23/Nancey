@@ -16,7 +16,9 @@ export default function MonthlyReplayPanel({ apiBase }: { apiBase: string }) {
   const refresh = useCallback(async () => {
     const response = await fetch(`${apiBase}/api/monthly-replay/status`, { cache: "no-store" });
     if (!response.ok) throw new Error("Monthly replay service unavailable");
-    setStatus(await response.json());
+    const next: MonthlyStatus = await response.json();
+    setStatus(next);
+    setSelected(current => Object.keys(next.scenarios).length && !next.scenarios[current] ? Object.keys(next.scenarios)[0] : current);
   }, [apiBase]);
   useEffect(() => {
     void refresh().catch((e: Error) => setError(e.message));
@@ -30,6 +32,7 @@ export default function MonthlyReplayPanel({ apiBase }: { apiBase: string }) {
       const response = await fetch(`${apiBase}/api/monthly-replay/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
       const next = await response.json();
       if (!response.ok) throw new Error(typeof next.detail === "string" ? next.detail : "Monthly replay command failed");
+      if (body) setSelected(body.scenario === "all" ? "baseline" : body.scenario);
       setStatus(next);
     } catch (e) { setError(e instanceof Error ? e.message : "Monthly replay failed"); }
     finally { setBusy(false); }
@@ -40,7 +43,7 @@ export default function MonthlyReplayPanel({ apiBase }: { apiBase: string }) {
   const pnl = active?.account && status?.request ? active.account.equity - status.request.starting_balance : active?.net_pnl;
   return <section id="monthly-practice" className="practice-panel monthly-panel panel-anchor" aria-label="Monthly Historical Replay">
     <div className="practice-header"><div><p className="eyebrow">Practice / Performance Lab</p><h2><CalendarClock size={22} /> Monthly Historical Replay</h2></div><span className={`pill ${status?.state === "INCOMPLETE" ? "warning" : running ? "good" : "data"}`}>{status?.state ?? "CONNECTING"}</span></div>
-    <p className="monthly-mode">HISTORICAL SIMULATION ACCOUNT <span>No Paper or Live broker orders</span></p>
+    <p className="monthly-mode">HISTORICAL SIMULATION ACCOUNT <span>No Paper or Live broker orders</span><span>Viewing {selected} / {active?.state ?? "Not started"}</span></p>
     <form className="practice-controls" onSubmit={(event) => { event.preventDefault(); void command("start"); }}>
       <label><span>Historical Month</span><input aria-label="Historical Month" type="month" required value={month} onChange={e => setMonth(e.target.value)} disabled={running || paused} /></label>
       <label><span>Starting Balance</span><input aria-label="Monthly Starting Balance" type="number" min={100} max={1000000} step={100} required value={balance} onChange={e => setBalance(e.target.value)} disabled={running || paused} /></label>
@@ -63,7 +66,7 @@ export default function MonthlyReplayPanel({ apiBase }: { apiBase: string }) {
     <div className="monthly-facts">
       <Fact label="Historical Month" value={status?.request?.month ?? month} /><Fact label="Starting Capital" value={dollars(status?.request?.starting_balance ?? Number(balance))} /><Fact label="Current / Ending Equity" value={dollars(equity)} /><Fact label="Total P/L" value={dollars(pnl)} />
       <Fact label="Daily P/L" value={dollars(active?.account?.day_pnl)} /><Fact label="Drawdown" value={dollars(active?.account?.current_drawdown)} /><Fact label="Settled Buying Power" value={dollars(active?.account?.buying_power)} /><Fact label="Trades Today" value={active?.trades_used == null ? "Unavailable" : `${active.trades_used} / 4`} />
-      <Fact label="Simulated Clock (ET)" value={status?.simulated_clock ? `${new Date(status.simulated_clock).toLocaleString("en-US", { timeZone: "America/New_York" })} ET` : "Not started"} /><Fact label="Session Progress" value={status?.sessions ? `${status.state === "COMPLETED" ? status.sessions.length : status.session_index ?? 0} / ${status.sessions.length}` : "Not started"} /><Fact label="Nancy State" value={active?.nancy_state ?? status?.state ?? "IDLE"} /><Fact label="Risk Meter" value={active?.risk ? `${active.risk.level} / ${active.risk.score}` : "Unavailable"} />
+      <Fact label="Simulated Clock (ET)" value={active?.simulated_clock ? `${new Date(active.simulated_clock).toLocaleString("en-US", { timeZone: "America/New_York" })} ET` : "Not started"} /><Fact label="Session Progress" value={status?.sessions ? `${active?.session_index ?? 0} / ${status.sessions.length}` : "Not started"} /><Fact label="Nancy State" value={active?.nancy_state ?? active?.state ?? status?.state ?? "IDLE"} /><Fact label="Risk Meter" value={active?.risk ? `${active.risk.level} / ${active.risk.score}` : "Unavailable"} />
     </div>
     <div className="monthly-scenarios" role="tablist" aria-label="Historical execution results">{["baseline", "adverse", "favorable"].map(name => <button type="button" role="tab" aria-selected={selected === name} className={selected === name ? "selected" : ""} key={name} onClick={() => setSelected(name)}>{name}<strong>{dollars(status?.scenarios[name]?.net_pnl)}</strong></button>)}</div>
     <div className="monthly-charts"><Plot title="Historical Equity" rows={active?.curve.map(p => p.equity) ?? []} /><Plot title={active?.chart_symbol ? `${active.chart_symbol} Closed Historical Bars` : "Historical Chart"} rows={active?.chart?.map(p => p.close) ?? []} /></div>
