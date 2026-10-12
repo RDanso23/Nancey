@@ -12,6 +12,7 @@ from uuid import uuid4
 import pandas as pd
 
 from app.adapters.broker.monthly import MonthlyHistoricalBroker
+from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.adapters.market_data.monthly import MonthlyTapeProvider
 from app.domain.enums import PaperSessionState
 from app.domain.execution import ExecutionIntelligenceEngine
@@ -82,6 +83,8 @@ class MonthlyHistoricalReplay:
         snapshot["strategy_controls"] = {"disabled": copy.deepcopy(autonomy.guard.disabled) if autonomy else {}, "schedule": autonomy.schedule.model_dump(mode="json") if autonomy else None}
         sessions = self._sessions(request)
         blockers = []
+        if self.settings.is_paper_configured and isinstance(self.runtime.market_data, AlpacaBasicProvider):
+            blockers.append("Exact credential-enabled dynamic universe/realtime driver parity unavailable: archived intraday membership and event scheduling are required, not a fixed daily approximation")
         if request.dates()[1] >= datetime.now(EASTERN).date():
             blockers.append("Requested month is not completely in the past")
         tape = None
@@ -208,6 +211,9 @@ class MonthlyHistoricalReplay:
         alpha = WalkForwardAlphaProfitV4Brain(self._frozen_settings)
         alpha.__dict__.update(copy.deepcopy(self._frozen_alpha.__dict__))
         alpha.settings = self._frozen_settings
+        # Today's observation caches are not trained evidence and must not enter the past.
+        alpha.features.clear()
+        alpha.last_assessments.clear()
         alpha.freeze_learning()
         broker = MonthlyHistoricalBroker(tape, self.record["request"]["starting_balance"], SCENARIOS[name])
         scanner = build_v4_alpha_scanner(tape, self._frozen_settings, alpha)

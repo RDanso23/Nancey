@@ -33,6 +33,12 @@ fallback and America/New_York date for its daily authorization counter. This
 operational clock fix is disclosed; no September threshold optimization was performed.
 The monthly trader has no paper background task, external execution lease or
 external broker. Its dedicated controller ticks the frozen production cadence.
+Each scenario clears today's transient feature/assessment caches and rebuilds
+them from historical warmup; only provenance-checked trained evidence is preserved.
+The inspected credential-free Basic runtime uses the curated fallback universe.
+Credential-enabled dynamic-universe/realtime-event configurations remain blocked
+until intraday historical membership/event scheduling parity is implemented.
+They cannot be silently replaced by a fixed daily universe.
 
 Differences are recorded before execution:
 - Historical event clock replaces wall time.
@@ -194,14 +200,17 @@ This is replay infrastructure, not a claim of completed ultra-realistic validati
 
 From this repository:
 ```bash
+cd "/Users/ronalddanso/Documents/ChatGPT/Nancey-phase10.lyxgrp"
 .venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 # In a second terminal:
-cd frontend
+cd "/Users/ronalddanso/Documents/ChatGPT/Nancey-phase10.lyxgrp/frontend"
 npm run build
 npm run start -- -p 3000
 ```
 Open `http://localhost:3000` on this computer. For a phone, use the existing PWA
-deployment or a trusted local network endpoint. Do not expose the unauthenticated
+deployment or, on the same trusted Wi-Fi network, run `ipconfig getifaddr en0`
+on the Mac and open `http://<that-address>:3000/#monthly-practice` on the phone.
+HTTPS is required for full PWA/service-worker support. Do not expose the unauthenticated
 development API publicly. Monthly controls never enable Paper/Live brokerage orders.
 
 Verification commands:
@@ -226,6 +235,45 @@ script, read-only CI workflow, `MonthlyReplayPanel.tsx`, frontend contracts/test
 and backend/browser tests. Existing config, schemas (order fees), persistence
 models, app lifespan, production clock reads, dashboard/CSS, README and ignore
 rules are extended. Production strategy/risk/scoring thresholds are unchanged.
+
+## Verified Results
+
+Final local results:
+- Backend: **204 passed**. This includes **39 new monthly/API/clock tests**.
+- Frontend units: **7 passed**, including 3 new monthly-contract tests.
+- Browser: **2 passed**, including the new desktop/mobile monthly replay test.
+- Ruff: passed for the entire backend, backend tests and acquisition script.
+- Frontend lint/typecheck: both passed (`tsc --noEmit`, not a separate ESLint scan).
+- Production Next.js build: passed.
+- `pip check`: no broken requirements.
+- `pip-audit --local --skip-editable`: no known dependency vulnerabilities;
+  editable application code is excluded from this dependency audit.
+- `npm audit --audit-level=low`: zero vulnerabilities.
+- Runtime: API and frontend started successfully on ports 8000/3000.
+
+The new backend tests cover strict past-only bars/quotes/trades/news/universe,
+candle completion/revisions, stale/missing data, archived checksums, future model
+rejection, frozen configuration and learning, deterministic fills, latency,
+marketable/passive limits and queue depletion, partial fills, duplicate protection,
+stop gaps and unfilled stop-limits, settled cash and week/month continuity,
+weekends/holidays/early closes, multiple positions, four-trade final admission,
+zero-trade days/daily counter resets, private journals/accounts, pause/step/halt,
+restart fail-closed state, API persistence/exports/live-lock separation, standalone
+probe regression and production snapshot feature parity. A three-trade accounting
+test proves +$16.20 / -$13.75 / -$13.75 must reconcile to **-$11.30**, not -$0.91.
+Those are test fixtures, not September results.
+
+Screenshots: [desktop](monthly-desktop.png), [phone](monthly-mobile.png).
+Frozen local preflight export: [JSON](september-2026-preflight.json).
+Actual remote sample availability: [JSON](september-2026-availability/availability.json).
+
+The new backend CI job passes. Legacy long historical research jobs can fail
+with Alpaca HTTP 429 when multiple workflows share the same account quota;
+this was observed on the PR and is not reported as a passing historical run.
+The standalone September probe had a missing context-field regression after
+metadata enrichment; it was fixed and covered by an automated test. The original
+successful 21-session SIP artifact is retained; later probes also report any
+rate-limit failures explicitly. No provider failure is converted into demo data.
 
 ## Source References
 
