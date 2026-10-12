@@ -146,6 +146,8 @@ class MonthlyHistoricalReplay:
                     quotes = tape._by_key.get((symbol, "quote"), [])
                     if any("bid_size_shares" not in q.payload or "ask_size_shares" not in q.payload for q in quotes):
                         blockers.append(f"{symbol}: missing historical quote size normalization/provenance")
+                    if any("production_daily_volume" not in q.payload or "production_previous_daily_volume" not in q.payload for q in quotes):
+                        blockers.append(f"{symbol}: as-of production snapshot volume inputs unavailable; current signal semantics cannot be reproduced from final minute bars alone")
             for e in tape._events:
                 if e.kind == "bar" and e.payload.get("availability_proven") is not True:
                     blockers.append(f"{e.symbol}: minute-bar revision/availability evidence missing")

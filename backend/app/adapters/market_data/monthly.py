@@ -113,8 +113,7 @@ class MonthlyTapeProvider(MarketDataProvider):
             if not 0 <= (self.clock - event.timestamp).total_seconds() <= threshold:
                 raise HistoricalDataUnavailable(f"{symbol}: DATA_STALE ({name})")
         bid, ask = float(q.payload["bid"]), float(q.payload["ask"])
-        last = float(t.payload["price"])
-        if not 0 < bid <= ask or last <= 0:
+        if not 0 < bid <= ask or float(t.payload["price"]) <= 0:
             raise HistoricalDataUnavailable(f"{symbol}: invalid/crossed quote")
         bars = self.visible_bars(symbol)
         today = self.clock.astimezone(EASTERN).date()
@@ -125,7 +124,16 @@ class MonthlyTapeProvider(MarketDataProvider):
         prior = [daily_volumes[d] for d in sorted(daily_volumes) if d < today][-20:]
         if len(prior) < 20:
             raise HistoricalDataUnavailable(f"{symbol}: insufficient real past-only volume warmup")
-        return Quote(symbol=symbol, bid=bid, ask=ask, last=last, volume=daily_volumes.get(today, 0), avg_volume=round(sum(prior) / len(prior)), timestamp=min(q.timestamp, t.timestamp), source=self.manifest.get("source", "unknown"))
+        if self.manifest.get("real_data"):
+            if not all(k in q.payload for k in ("production_daily_volume", "production_previous_daily_volume")):
+                raise HistoricalDataUnavailable("As-of production snapshot volume inputs unavailable; closed-bar estimates cannot reproduce current signals")
+            volume = int(q.payload["production_daily_volume"])
+            average = int(q.payload["production_previous_daily_volume"])
+        else:
+            # Test fixtures only. Preflight prohibits non-real archives from executing.
+            volume, average = daily_volumes.get(today, 0), prior[-1]
+        # Preserve today's Basic provider feature semantics, not an improved rvol/last model.
+        return Quote(symbol=symbol, bid=bid, ask=ask, last=round((bid + ask) / 2, 4), volume=volume, avg_volume=average, timestamp=q.timestamp, source=self.manifest.get("source", "unknown"))
 
     async def get_bars(self, symbol, timeframe="1Min", limit=60):
         if timeframe not in {"1Min", "1m"}:

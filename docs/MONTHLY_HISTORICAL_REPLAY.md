@@ -61,6 +61,10 @@ Currently missing for the requested complete run:
 - Historical quote-size normalization with supplier metadata; no guessed share sizes.
 - As-of bar revisions and availability timestamps. Alpaca final historical bars
   alone do not establish what a completed candle contained at that historical instant.
+- As-of production daily and previous-session snapshot volumes. Today's Basic
+  provider uses previous-session volume, not a 20-day rvol denominator. Historical
+  quote features preserve its NBBO midpoint indicator and exact snapshot-volume
+  semantics; they never replace these with a new strategy input or fill at midpoint.
 - Historical halts/resumptions and corporate-action coverage.
 - Past-only production universe membership/selection snapshots.
 - Matching pre-period frozen Alpha model evidence.
@@ -159,9 +163,10 @@ Metrics come from one actual fill ledger, including partial exits and pyramids.
 Cash = start + buy/sell cash flows - fees; equity = cash + marked open shares;
 realized + unrealized = ending - starting; closed trade sums equal account net
 when flat. Weighted winners/losers equal expectancy. Undefined win-rate/profit
-factor/expectancy statistics are null, not fake 99 or zero. Regime attribution is
-explicitly unavailable where frozen production does not store it. No future EOD
-regime classification is allowed into decisions. One month is research, not an
+factor/expectancy statistics are null, not fake 99 or zero. Regime attribution uses
+the stored entry-time production trend label, or is explicitly unavailable where
+that label is absent. No future EOD regime classification is allowed into decisions.
+One month is research, not an
 official blind holdout or profitability guarantee.
 
 New API endpoints:

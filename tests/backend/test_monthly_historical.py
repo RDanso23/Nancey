@@ -475,6 +475,7 @@ async def test_three_trade_winner_loser_expectancy_exactly_reconciles():
     assert metrics["reconciliation"]["reconciled"]
     broker.account.equity = 1999.09
     assert not monthly_metrics(broker, [], [])["reconciliation"]["reconciled"]
+    assert all(t["quantity"] == 1 and t["remaining_qty"] == 0 for t in metrics["completed_trade_ledger"])
 
 
 def test_basic_scanner_bootstrap_uses_fallback_clock_and_new_york_day(monkeypatch):
@@ -498,3 +499,30 @@ def test_basic_scanner_bootstrap_uses_fallback_clock_and_new_york_day(monkeypatc
     proposal = SimpleNamespace(symbol="MSFT", strategy="fixture", score=94, independent_confirmation_count=3, risk_meter=20, high_conviction_candidate=False, approval_reasons=[])
     assert DiscoveryAlphaMarketScanner._profit_quality_pass(scanner, proposal)
     assert scanner._bootstrap_authorization_day.isoformat() == "2026-09-01"
+
+
+@pytest.mark.asyncio
+async def test_standalone_probe_script_freeze_does_not_require_a_trading_runtime(tmp_path, monkeypatch):
+    import runpy
+    from pathlib import Path
+
+    async def probe(*args):
+        return {"status": "INCOMPLETE", "credentials_available": False, "coverage": []}
+    monkeypatch.setattr(AlpacaHistoricalReader, "probe", probe)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "monthly_historical.py"
+    await runpy.run_path(str(script))["main"](SimpleNamespace(month="2026-09", output=str(tmp_path), probe=True, symbols="SPY"))
+    report = json.loads((tmp_path / "availability.json").read_text())
+    assert report["status"] == "INCOMPLETE" and len(report["freeze"]["git_sha"]) == 40
+
+
+@pytest.mark.asyncio
+async def test_real_snapshot_feature_semantics_are_not_replaced_by_volume_estimates():
+    tape = make_tape()
+    tape.manifest["real_data"] = True
+    with pytest.raises(HistoricalDataUnavailable, match="snapshot volume"):
+        await tape.get_quote("MSFT")
+    quote = tape._by_key[("MSFT", "quote")][-1]
+    quote.payload.update(production_daily_volume=345678, production_previous_daily_volume=987654)
+    current = await tape.get_quote("MSFT")
+    assert current.volume == 345678 and current.avg_volume == 987654
+    assert current.last == round((current.bid + current.ask) / 2, 4)

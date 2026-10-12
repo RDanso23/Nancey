@@ -62,6 +62,10 @@ class AlpacaHistoricalReader:
 
     async def probe(self, sessions, symbols):
         report = {"source": "alpaca", "feed": "sip", "checked_at": datetime.now(UTC).isoformat(), "credentials_available": self.configured, "coverage": [], "complete_archive": False, "status": "INCOMPLETE", "missing": ["Complete quote/trade tape (this is a limited availability probe, not a full download)", "Supplier-verified historical quote size units", "As-of bar revision/availability history", "Historical halt/corporate-action coverage", "Historical production screener/universe snapshots", "Matching pre-period frozen model evidence"]}
+        report["missing"].append("As-of production daily/previous-session snapshot volume inputs")
+        if not self.configured:
+            report["coverage"] = [{"date": day["date"], "symbol": symbol, "bars": "UNAVAILABLE_CREDENTIALS", "quotes": "UNAVAILABLE_CREDENTIALS", "trades": "UNAVAILABLE_CREDENTIALS"} for day in sessions for symbol in symbols]
+            return report
         for session in sessions:
             for symbol in symbols:
                 item = {"date": session["date"], "symbol": symbol}

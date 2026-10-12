@@ -17,7 +17,7 @@ from app.services.monthly_replay import MonthlyHistoricalReplay
 
 async def main(args):
     settings = Settings()
-    replay = MonthlyHistoricalReplay(SimpleNamespace(settings=settings, alpha=AlphaProfitV4Brain(settings)))
+    replay = MonthlyHistoricalReplay(SimpleNamespace(settings=settings, alpha=AlphaProfitV4Brain(settings), market_data=None))
     request = MonthlyRequest(month=args.month)
     sessions = replay._sessions(request)
     reader = AlpacaHistoricalReader(settings)

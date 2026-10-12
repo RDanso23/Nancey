@@ -8,8 +8,10 @@ def monthly_metrics(broker, journal, curve):
     active, ledger = {}, []
     for fill in broker.fills:
         symbol = fill["symbol"]
-        row = active.setdefault(symbol, {"symbol": symbol, "quantity": 0., "cashflow": 0., "fees": 0., "slippage": 0., "opened_at": fill["timestamp"]})
+        row = active.setdefault(symbol, {"symbol": symbol, "quantity": 0., "entry_quantity": 0., "cashflow": 0., "fees": 0., "slippage": 0., "opened_at": fill["timestamp"]})
         buy = fill["side"] == "buy"
+        if buy:
+            row["entry_quantity"] += fill["qty"]
         row["quantity"] += fill["qty"] * (1 if buy else -1)
         row["cashflow"] += fill["qty"] * fill["price"] * (-1 if buy else 1) - fill["fees"]
         row["fees"] += fill["fees"]
@@ -18,7 +20,7 @@ def monthly_metrics(broker, journal, curve):
             opened = datetime.fromisoformat(row["opened_at"])
             candidates = [e for e in journal if e.ticker == symbol and e.timestamp <= opened and e.actual_fill]
             entry = max(candidates, key=lambda e: e.timestamp) if candidates else None
-            ledger.append({**row, "net_pnl": row["cashflow"], "gross_pnl": row["cashflow"] + row["fees"], "closed_at": fill["timestamp"], "duration_seconds": (datetime.fromisoformat(fill["timestamp"]) - opened).total_seconds(), "strategy": entry.setup_type if entry else "unattributed", "high_conviction": bool(entry and entry.high_conviction), "entry_reasons": entry.approval_reasons if entry else [], "exit": entry.exit if entry else {}, "regime": "unavailable: frozen scanner stores trend scores, not historical regime attribution"})
+            ledger.append({**row, "quantity": row["entry_quantity"], "remaining_qty": 0, "net_pnl": row["cashflow"], "gross_pnl": row["cashflow"] + row["fees"], "closed_at": fill["timestamp"], "duration_seconds": (datetime.fromisoformat(fill["timestamp"]) - opened).total_seconds(), "strategy": entry.setup_type if entry else "unattributed", "high_conviction": bool(entry and entry.high_conviction), "entry_reasons": entry.approval_reasons if entry else [], "exit": entry.exit if entry else {}, "regime": entry.scanner_context.get("trend_regime", "unavailable") if entry else "unavailable"})
             active.pop(symbol)
     account = broker.account
     expected_cash = broker.starting_equity + sum(f["qty"] * f["price"] * (-1 if f["side"] == "buy" else 1) - f["fees"] for f in broker.fills)

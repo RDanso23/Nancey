@@ -1148,6 +1148,7 @@ class AutonomousPaperTrader:
             lifecycle=[state.value for state in opportunity.lifecycle],
             scanner_context={
                 "mode": "paper",
+                "trend_regime": opportunity.trend_regime,
                 "data_source": opportunity.quote.source,
                 "detected_strategies": opportunity.detected_strategies,
                 "raw_strategy_signals": [
