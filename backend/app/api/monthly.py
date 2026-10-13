@@ -24,7 +24,10 @@ async def status(monthly=Depends(monthly_dep)):
 
 @router.post("/preflight")
 async def preflight(request: MonthlyRequest, monthly=Depends(monthly_dep)):
-    return await monthly.preflight(request)
+    try:
+        return await monthly.preflight(request)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/start")

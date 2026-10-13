@@ -41,6 +41,7 @@ class MonthlyRequest(BaseModel):
     speed: Literal["1x", "5x", "20x", "Instant"] = "Instant"
     scenario: Literal["baseline", "adverse", "favorable", "all"] = "all"
     validation_category: Literal["HISTORICAL_AS_OF", "RETROSPECTIVE"] = "HISTORICAL_AS_OF"
+    session_date: date | None = None
 
     @field_validator("month")
     @classmethod
@@ -52,6 +53,10 @@ class MonthlyRequest(BaseModel):
 
     def dates(self) -> tuple[date, date]:
         start = date.fromisoformat(self.month + "-01")
+        if self.session_date:
+            if self.session_date.strftime("%Y-%m") != self.month:
+                raise ValueError("Single session date must belong to requested month")
+            return self.session_date, self.session_date
         return start, start.replace(day=calendar.monthrange(start.year, start.month)[1])
 
 

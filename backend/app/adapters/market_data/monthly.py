@@ -10,6 +10,7 @@ from app.adapters.market_data.base import MarketDataProvider
 from app.domain.enums import MarketDataMode
 from app.domain.monthly import HistoricalEvent
 from app.domain.schemas import Bar, DataCapability, Quote
+from app.services.historical_ingestion import digest_file
 from app.services.market_clock import EASTERN, MarketClock
 
 
@@ -33,6 +34,16 @@ class MonthlyTapeProvider(MarketDataProvider):
     @classmethod
     def load(cls, settings, directory: Path, clock: datetime):
         manifest = json.loads((directory / "manifest.json").read_text())
+        if manifest.get("format") == "indexed-events-v1":
+            from app.adapters.market_data.indexed import IndexedMonthlyTapeProvider
+
+            if len(manifest.get("files", [])) != 1:
+                raise ValueError("Indexed archive requires one immutable database")
+            item = manifest["files"][0]
+            path = (directory / item["path"]).resolve()
+            if not path.is_relative_to(directory.resolve()) or digest_file(path) != item["sha256"]:
+                raise ValueError("Historical archive checksum/path mismatch")
+            return IndexedMonthlyTapeProvider(settings, manifest, path, clock)
         events = []
         for item in manifest.get("files", []):
             path = (directory / item["path"]).resolve()
@@ -43,6 +54,15 @@ class MonthlyTapeProvider(MarketDataProvider):
                 raise ValueError("Historical archive checksum mismatch")
             events.extend(HistoricalEvent.model_validate_json(line) for line in raw.splitlines() if line)
         return cls(settings, manifest, events, clock)
+
+    def fork(self, clock):
+        return type(self)(self.settings, self.manifest, self._events, clock)
+
+    def kind_events(self, kind):
+        return (e for e in self._events if e.kind == kind)
+
+    def has_kind(self, kind):
+        return next(self.kind_events(kind), None) is not None
 
     def current_time(self):
         return self.clock
