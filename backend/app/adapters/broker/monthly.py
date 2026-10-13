@@ -209,6 +209,14 @@ class MonthlyHistoricalBroker(PaperBroker):
     def snapshot_state(self):
         return {**super().snapshot_state(), "fills": self.fills, "unsettled": self.unsettled, "allocated": self.allocated, "pending": {key: {**value, "ready": value["ready"].isoformat()} for key, value in self.pending.items()}, "quotes": {k: v.model_dump(mode="json") for k, v in self.quotes.items()}, "week_key": self.week_key, "week_start_equity": self.week_start_equity}
 
+    async def cancel_order(self, order_id):
+        await super().cancel_order(order_id)
+        self.pending.pop(order_id, None)
+
+    async def cancel_all_orders(self):
+        await super().cancel_all_orders()
+        self.pending.clear()
+
     def restore_state(self, state):
         from datetime import datetime
 

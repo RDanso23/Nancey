@@ -60,7 +60,10 @@ class IndexedMonthlyTapeProvider(MonthlyTapeProvider):
     def kind_events(self, kind):
         return self.iter_events(kind=kind)
 
-    def iter_events(self, symbol=None, kind=None, start=None, end=None):
+    def interval_events(self, symbol, kind, start, end):
+        return self.iter_events(symbol, kind, timestamp_start=start, timestamp_end=end)
+
+    def iter_events(self, symbol=None, kind=None, start=None, end=None, timestamp_start=None, timestamp_end=None):
         conditions, args = [], []
         for column, value in (("symbol", symbol), ("kind", kind)):
             if value is not None:
@@ -72,6 +75,12 @@ class IndexedMonthlyTapeProvider(MonthlyTapeProvider):
         if end is not None:
             conditions.append("available_us<=?")
             args.append(pd.Timestamp(end).value // 1000)
+        if timestamp_start is not None:
+            conditions.append("timestamp_ns>=?")
+            args.append(pd.Timestamp(timestamp_start).value)
+        if timestamp_end is not None:
+            conditions.append("timestamp_ns<?")
+            args.append(pd.Timestamp(timestamp_end).value)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         # Connections close even when a consumer stops early.
         db = self.connect()

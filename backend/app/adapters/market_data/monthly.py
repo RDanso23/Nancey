@@ -64,6 +64,9 @@ class MonthlyTapeProvider(MarketDataProvider):
     def has_kind(self, kind):
         return next(self.kind_events(kind), None) is not None
 
+    def interval_events(self, symbol, kind, start, end):
+        return (e for e in self._by_key.get((symbol, kind), []) if start <= e.timestamp < end)
+
     def current_time(self):
         return self.clock
 

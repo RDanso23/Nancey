@@ -15,10 +15,13 @@ from app.adapters.broker.monthly import MonthlyHistoricalBroker
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.monthly import MonthlyTapeProvider
 from app.config import Settings
+from app.domain.enums import JournalDecision
 from app.domain.monthly import SCENARIOS, HistoricalEvent, MonthlyRequest, fingerprint
-from app.domain.schemas import Order
+from app.domain.performance import opportunity_accounting
+from app.domain.schemas import ManagedPosition, Order, TradeJournalEntry
+from app.persistence.monthly_audit import DiskMonthlyDecisionJournal
 from app.services.alpha_profit_v4 import AlphaProfitV4Brain
-from app.services.execution_archive import convert_archive
+from app.services.execution_archive import acquisition_plan, convert_archive
 from app.services.historical_ingestion import HistoricalDatasetIngestor
 from app.services.monthly_checkpoint import capture, decode, encode
 from app.services.monthly_data import AlpacaHistoricalReader
@@ -228,6 +231,39 @@ async def test_partial_fill_pending_latency_and_duplicate_protection_survive_res
         restored.restore_state(state)
 
 
+@pytest.mark.asyncio
+async def test_cancelled_remainder_and_open_position_restore_exactly(tmp_path):
+    run, manifest = recovery_run(tmp_path)
+    await run.start(MonthlyRequest(scenario="baseline"), auto_loop=False)
+    run.record["state"] = "RUNNING"
+    run.record["freeze"]["data_manifest_sha256"] = fingerprint(manifest)
+    run._tape = MonthlyTapeProvider.load(run.settings, tmp_path / "2026-09", NOW)
+    run._build()
+    _, tape, broker, trader, journal, _ = run._active
+    tape.set_clock(NOW)
+    broker.set_quote(await tape.get_quote("SPY"))
+    order = await broker.submit_order(Order(symbol="SPY", qty=10, side="buy", order_type="market"))
+    await broker.cancel_order(order.id)
+    assert not broker.pending
+    entry = TradeJournalEntry(session_id=trader.status.session_id, ticker="SPY", side="long", setup_type="fixture", decision="entered", quantity=order.filled_qty, actual_fill=order.model_dump(mode="json"))
+    await journal.append_journal(entry)
+    position = ManagedPosition(journal_id=entry.id, symbol="SPY", qty=order.filled_qty, entry_price=order.filled_avg_price, current_price=100, stop_price=90, initial_stop_price=90, target_price=110, trailing_stop_price=90, high_water_mark=100, low_water_mark=100, setup_type="fixture", opened_at=NOW)
+    trader.positions["SPY"] = position
+    trader.journal_cache[entry.id] = entry
+    trader.status.trades_today = 1
+    await journal.upsert_position(position, trader.status.session_id)
+    run._checkpoint()
+    await run.repository.save(run.record)
+    restored = MonthlyHistoricalReplay(run.runtime, run.repository)
+    await restored.initialize()
+    assert restored.record["state"] == "PAUSED", restored.record["blockers"]
+    restored._checkpoint()
+    assert restored.record["checkpoint"] == run.record["checkpoint"]
+    assert restored._active[3].positions["SPY"].qty == order.filled_qty
+    assert restored._active[3].status.trades_today == 1
+    assert restored._active[4].entries[entry.id].actual_fill == entry.actual_fill
+
+
 def test_checkpoint_codec_rejects_arbitrary_types_and_retains_typed_collections():
     alpha = AlphaProfitV4Brain(Settings(_env_file=None))
     alpha.discovery_setup_stats["fixture"].sample_size = 12
@@ -247,3 +283,71 @@ def test_single_session_request_uses_exchange_calendar_and_does_not_silently_inc
     assert run._sessions(MonthlyRequest(session_date=date(2026, 9, 7))) == []
     with pytest.raises(ValueError):
         MonthlyRequest(session_date=date(2026, 8, 31)).dates()
+
+
+def test_acquisition_planner_has_exactly_twenty_warmup_sessions_and_twenty_one_september_sessions():
+    settings = Settings(_env_file=None)
+    one = acquisition_plan(settings, MonthlyRequest(session_date=date(2026, 9, 1)))
+    month = acquisition_plan(settings, MonthlyRequest())
+    assert len(one) == 21 and len(month) == 41
+    assert one[0][0].date() == date(2026, 8, 4)
+    assert all(kinds == ("bars",) for _, _, kinds in one[:20])
+    assert one[-1][2] == ("bars", "quotes", "trades")
+
+
+@pytest.mark.asyncio
+async def test_disk_journal_bounds_checkpoint_memory_and_counts_latest_composites(tmp_path):
+    journal = DiskMonthlyDecisionJournal(lambda: NOW, tmp_path / "audit.sqlite3")
+    expected = []
+    for i in range(1000):
+        entry = TradeJournalEntry(ticker="SPY", side="long", setup_type="fixture", timestamp=NOW + timedelta(seconds=i), decision="rejected", scanner_context={"raw_strategy_signals": [{"family": "momentum"}] * 5})
+        expected.append(entry)
+        await journal.append_journal(entry)
+        if i % 25 == 0:
+            journal.flush()
+    snapshot = journal.snapshot()
+    assert len(json.dumps(snapshot)) < 5000
+    assert not journal.pending_entries and len(journal.entries) == 1000
+    assert journal.accounting() == opportunity_accounting(expected).model_dump()
+    assert len(await journal.list_journal(limit=30)) == 30
+    restored = DiskMonthlyDecisionJournal(lambda: NOW, journal.path)
+    restored.restore_snapshot(snapshot)
+    assert restored.accounting() == journal.accounting()
+    assert restored.snapshot() == snapshot
+
+
+@pytest.mark.asyncio
+async def test_journal_crash_rollback_and_approval_to_rejection_reconcile(tmp_path):
+    journal = DiskMonthlyDecisionJournal(lambda: NOW, tmp_path / "audit.sqlite3")
+    entry = TradeJournalEntry(ticker="SPY", side="long", setup_type="fixture", timestamp=NOW, decision="approved")
+    await journal.append_journal(entry)
+    old = journal.snapshot()
+    entry.decision = JournalDecision.REJECTED
+    await journal.append_journal(entry)
+    journal.snapshot()
+    assert journal.accounting() == opportunity_accounting([entry]).model_dump()
+    restored = DiskMonthlyDecisionJournal(lambda: NOW, journal.path)
+    restored.restore_snapshot(old)
+    assert restored.entries[entry.id].decision.value == "approved"
+    assert restored.accounting()["approved_opportunities"] == 1
+    assert restored.accounting()["composite_opportunities_rejected"] == 0
+    entry.decision = JournalDecision.REJECTED
+    await restored.append_journal(entry)
+    restored.snapshot()
+    assert restored.accounting() == opportunity_accounting([entry]).model_dump()
+
+
+@pytest.mark.asyncio
+async def test_corrupt_durable_journal_fails_closed(tmp_path):
+    journal = DiskMonthlyDecisionJournal(lambda: NOW, tmp_path / "audit.sqlite3")
+    await journal.append_journal(TradeJournalEntry(ticker="SPY", side="long", setup_type="fixture", timestamp=NOW))
+    checkpoint = journal.snapshot()
+    db = journal.connect()
+    try:
+        db.execute("UPDATE entries SET payload='{}'")
+        db.commit()
+    finally:
+        db.close()
+    restored = DiskMonthlyDecisionJournal(lambda: NOW, journal.path)
+    with pytest.raises(ValueError, match="checksum"):
+        restored.restore_snapshot(checkpoint)

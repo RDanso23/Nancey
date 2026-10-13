@@ -6,15 +6,12 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
-import pandas as pd
-
 from app.config import Settings
 from app.domain.monthly import MonthlyRequest
 from app.services.alpha_profit_v4 import AlphaProfitV4Brain
-from app.services.execution_archive import MISSING_CAPABILITIES, convert_archive
+from app.services.execution_archive import MISSING_CAPABILITIES, acquisition_plan, convert_archive
 from app.services.historical_ingestion import HistoricalDatasetIngestor, atomic_json
 from app.services.historical_requests import resolve_cache_directory
-from app.services.market_clock import MarketClock
 from app.services.monthly_data import AlpacaHistoricalReader
 from app.services.monthly_replay import MonthlyHistoricalReplay
 
@@ -22,16 +19,9 @@ from app.services.monthly_replay import MonthlyHistoricalReplay
 async def main(args):
     settings = Settings()
     request = MonthlyRequest(month=args.month, session_date=args.session_date, validation_category="RETROSPECTIVE", scenario="baseline")
+    plan = acquisition_plan(settings, request)
     runtime = SimpleNamespace(settings=settings, alpha=AlphaProfitV4Brain(settings), market_data=None)
     replay = MonthlyHistoricalReplay(runtime)
-    sessions = replay._sessions(request)
-    if not sessions or request.dates()[1] >= date.today():
-        raise ValueError("Choose a completed historical exchange session/month")
-    calendar = MarketClock(settings).calendar
-    first = pd.Timestamp(sessions[0]["date"])
-    warmup = calendar.sessions_window(calendar.previous_session(first), -19)
-    plan = [(calendar.session_open(d).to_pydatetime(), calendar.session_close(d).to_pydatetime(), ("bars",)) for d in warmup]
-    plan.extend((day["open"], day["close"], ("bars", "quotes", "trades")) for day in sessions)
     output = resolve_cache_directory(args.output or settings.nancy_monthly_archive_dir) / request.month
     report_path = Path(args.report)
     report_path.parent.mkdir(parents=True, exist_ok=True)

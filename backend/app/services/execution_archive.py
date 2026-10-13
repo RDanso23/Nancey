@@ -4,6 +4,7 @@ import json
 import math
 import os
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -11,6 +12,7 @@ import pyarrow.parquet as pq
 from filelock import FileLock
 
 from app.services.historical_ingestion import atomic_json, digest_file, sync_directory
+from app.services.market_clock import EASTERN, MarketClock
 from app.services.monthly_data import AlpacaHistoricalReader
 
 SIZE_REFERENCE = "https://github.com/alpacahq/alpaca-skills/blob/main/skills/broker-api/market-data/SKILL.md"
@@ -24,6 +26,16 @@ MISSING_CAPABILITIES = [
     "Independent pre-period model provenance for Historical-As-Of validation",
     "Historical option contracts (equity archive only)",
 ]
+
+
+def acquisition_plan(settings, request):
+    start, end = request.dates()
+    calendar = MarketClock(settings).calendar
+    sessions = calendar.sessions_in_range(pd.Timestamp(start), pd.Timestamp(end))
+    if not len(sessions) or end >= datetime.now(EASTERN).date():
+        raise ValueError("Choose a completed historical exchange session/month")
+    warmup = calendar.sessions_window(calendar.previous_session(sessions[0]), -20)
+    return [(calendar.session_open(day).to_pydatetime(), calendar.session_close(day).to_pydatetime(), ("bars",)) for day in warmup] + [(calendar.session_open(day).to_pydatetime(), calendar.session_close(day).to_pydatetime(), ("bars", "quotes", "trades")) for day in sessions]
 
 
 def convert_archive(ingestor, queries, directory, month):
@@ -98,6 +110,8 @@ def convert_archive(ingestor, queries, directory, month):
                     sources.append({"query": query, "dataset_sha256": report["dataset_sha256"], "record_count": report["record_count"]})
                 db.execute("CREATE INDEX event_lookup ON events(symbol,kind,available_us,timestamp_ns,id)")
                 db.execute("CREATE INDEX event_time ON events(available_us,timestamp_ns,symbol,kind,id)")
+                db.execute("CREATE INDEX event_session ON events(symbol,kind,timestamp_ns)")
+                db.execute("CREATE INDEX event_kind ON events(kind,available_us,timestamp_ns)")
                 if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise ValueError("Execution archive database integrity failed")
             with temporary.open("rb") as stream:

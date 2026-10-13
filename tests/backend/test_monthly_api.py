@@ -33,3 +33,18 @@ async def test_monthly_api_preflight_report_persistence_and_account_isolation():
         assert (await client.post("/api/autonomy/mode", json={"mode": "live_auto"})).status_code == 409
         invalid = await client.post("/api/monthly-replay/start", json={"month": "2026-13"})
         assert invalid.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_single_session_api_serializes_date_and_rejects_holidays():
+    runtime = get_runtime(get_settings())
+    await install_alpha_runtime(runtime, runtime.settings)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        result = await client.post("/api/monthly-replay/start", json={"month": "2026-09", "session_date": "2026-09-01", "validation_category": "RETROSPECTIVE"})
+        assert result.status_code == 200
+        assert result.json()["request"]["session_date"] == "2026-09-01"
+        assert len(result.json()["sessions"]) == 1
+        assert result.json()["state"] == "INCOMPLETE"
+        for day in ("2026-09-07", "2026-08-31"):
+            preflight = await client.post("/api/monthly-replay/preflight", json={"month": "2026-09", "session_date": day})
+            assert preflight.status_code == 409
