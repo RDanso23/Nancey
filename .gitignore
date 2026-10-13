@@ -22,6 +22,7 @@ playwright-report/
 historical-archives/
 historical-cache/
 /reports/historical-recovery/
+/reports/execution-archive/
 
 # Local secrets/runtime
 .env

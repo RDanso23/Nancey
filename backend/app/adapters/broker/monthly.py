@@ -1,6 +1,7 @@
 """Offline quote/print execution. Intentionally has no network client."""
 
 from datetime import timedelta
+from heapq import merge
 from math import floor, isfinite
 
 import pandas as pd
@@ -83,7 +84,10 @@ class MonthlyHistoricalBroker(PaperBroker):
 
     async def advance(self, until):
         start = self.now_provider()
-        events = sorted((e for symbol in {self.orders[k].symbol for k in self.pending} for e in self.tape.execution_events(start, until, symbol)), key=lambda e: (e.available_at, e.timestamp, e.symbol, e.kind))
+        if until < start:
+            raise ValueError("Historical execution clock cannot go backwards")
+        # Only one pending event per symbol is held by the merge, not a session of ticks.
+        events = merge(*(self.tape.execution_events(start, until, symbol) for symbol in sorted({self.orders[k].symbol for k in self.pending})), key=lambda e: (e.available_at, e.timestamp, e.symbol, e.kind))
         for event in events:
             self.tape.set_clock(event.available_at)
             for order_id, state in list(self.pending.items()):
@@ -203,7 +207,34 @@ class MonthlyHistoricalBroker(PaperBroker):
         return {k: v for k, v in rows.items() if v["qty"] > 0}
 
     def snapshot_state(self):
-        return {**super().snapshot_state(), "fills": self.fills, "unsettled": self.unsettled, "allocated": self.allocated, "week_key": self.week_key, "week_start_equity": self.week_start_equity}
+        return {**super().snapshot_state(), "fills": self.fills, "unsettled": self.unsettled, "allocated": self.allocated, "pending": {key: {**value, "ready": value["ready"].isoformat()} for key, value in self.pending.items()}, "quotes": {k: v.model_dump(mode="json") for k, v in self.quotes.items()}, "week_key": self.week_key, "week_start_equity": self.week_start_equity}
+
+    async def cancel_order(self, order_id):
+        await super().cancel_order(order_id)
+        self.pending.pop(order_id, None)
+
+    async def cancel_all_orders(self):
+        await super().cancel_all_orders()
+        self.pending.clear()
+
+    def restore_state(self, state):
+        from datetime import datetime
+
+        from app.domain.schemas import Quote
+
+        if state["account"]["mode"] != TradingMode.MONTHLY_HISTORICAL_REPLAY.value or state["account"]["account_id"] != "monthly-historical-only":
+            raise ValueError("Historical checkpoint account-mode mismatch")
+        super().restore_state(state)
+        self.realized_pnl = float(state["realized_pnl"])
+        self.fills = state["fills"]
+        self.unsettled = state["unsettled"]
+        self.allocated = state["allocated"]
+        self.week_key = tuple(state["week_key"])
+        self.week_start_equity = state["week_start_equity"]
+        self.quotes = {k: Quote.model_validate(v) for k, v in state["quotes"].items()}
+        self.pending = {k: {**v, "ready": datetime.fromisoformat(v["ready"])} for k, v in state["pending"].items()}
+        if any(k not in self.orders or self.orders[k].status not in {OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED} for k in self.pending):
+            raise ValueError("Historical pending-order checkpoint inconsistent")
 
     async def replace_order(self, order_id, order):
         raise RuntimeError("Historical replacement requires explicit cancel and new order")

@@ -1,4 +1,4 @@
-export type MonthlyRequest = { month: string; starting_balance: number; speed: "1x" | "5x" | "20x" | "Instant"; scenario: "baseline" | "adverse" | "favorable" | "all"; validation_category?: "HISTORICAL_AS_OF" | "RETROSPECTIVE" };
+export type MonthlyRequest = { month: string; starting_balance: number; speed: "1x" | "5x" | "20x" | "Instant"; scenario: "baseline" | "adverse" | "favorable" | "all"; validation_category?: "HISTORICAL_AS_OF" | "RETROSPECTIVE"; session_date?: string | null };
 export type MonthlyScenario = {
   state: string; ending_balance: number | null; net_pnl: number | null;
   account?: { equity: number; day_pnl: number; current_drawdown: number; buying_power: number };

@@ -2,6 +2,12 @@
 
 ## Monthly Historical Replay
 
+The Parquet conversion, indexed streaming and exact paused-recovery changes are
+documented in [Execution Archive Pipeline](docs/EXECUTION_ARCHIVE_PIPELINE.md).
+Real September 1 SPY SIP quotes/trades/bars were acquired and converted, but
+**strategy execution remains blocked by missing point-in-time inputs**. This is
+not a completed replay or a credible September profit/loss report.
+
 Practice now includes an isolated **Monthly Historical Replay** account, frozen
 production Alpha Profit V4 scanner/trader/risk logic, real archival quote/print
 execution, three deterministic cost scenarios, T+1 cash settlement, and JSON/CSV

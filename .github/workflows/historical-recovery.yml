@@ -7,6 +7,11 @@ on:
       - 'scripts/historical_recovery.py'
       - '.github/workflows/historical-recovery.yml'
   workflow_dispatch:
+    inputs:
+      session_date:
+        description: 'Optional real SPY SIP session to acquire and convert (YYYY-MM-DD)'
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -15,7 +20,7 @@ concurrency:
 jobs:
   read-only-recovery:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
       ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
@@ -36,9 +41,16 @@ jobs:
           restore-keys: alpaca-historical-cache-v1-
       - run: pip install -e backend
       - name: Acquire real SPY SIP bars plus warmup; probe September quotes/trades
+        if: github.event_name != 'workflow_dispatch' || inputs.session_date == ''
         run: python scripts/historical_recovery.py --symbols SPY --kinds bars --download --probe --output reports/historical-recovery/spy
       - name: Inventory all current candidates (not historical-universe proof)
+        if: github.event_name != 'workflow_dispatch' || inputs.session_date == ''
         run: python scripts/historical_recovery.py --output reports/historical-recovery/all-candidates
+      - name: Acquire complete real SPY SIP session and convert verified Parquet
+        if: github.event_name == 'workflow_dispatch' && inputs.session_date != ''
+        env:
+          SESSION_DATE: ${{ inputs.session_date }}
+        run: python scripts/execution_archive.py --session-date "$SESSION_DATE" --download --report reports/historical-recovery/session-verification.json
       - name: Upload metadata only (never licensed raw tape or credentials)
         uses: actions/upload-artifact@v4
         if: always()
