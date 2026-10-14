@@ -1,4 +1,12 @@
 export type MonthlyRequest = { month: string; starting_balance: number; speed: "1x" | "5x" | "20x" | "Instant"; scenario: "baseline" | "adverse" | "favorable" | "all"; validation_category?: "HISTORICAL_AS_OF" | "RETROSPECTIVE"; session_date?: string | null };
+export type HistoricalExecutionEvidence = {
+  format: "historical-evidence-coverage-v1"; fidelity: string; execution_verified: boolean;
+  official_validation: string; source_manifest_sha256: string;
+  capabilities: { capability: string; status: string; required: boolean | "CONDITIONAL"; note: string; source_candidates?: string[] }[];
+  unverified_quality_assertions: string[];
+  sources: Record<string, { url: string; supports: string; does_not_prove: string }>;
+  research_backtest: { separate_mode_required: boolean; execution_verified: boolean; official_validation: string; note: string };
+};
 export type MonthlyScenario = {
   state: string; ending_balance: number | null; net_pnl: number | null;
   account?: { equity: number; day_pnl: number; current_drawdown: number; buying_power: number };
@@ -15,7 +23,7 @@ export type MonthlyScenario = {
 export type MonthlyStatus = {
   id?: string; mode: string; state: string; blockers: string[]; scenario?: string;
   request?: MonthlyRequest; sessions?: { date: string }[]; session_index?: number; simulated_clock?: string;
-  freeze?: { git_sha: string; settings_hash: string; evidence_hash: string; risk_profile: string };
+  freeze?: { git_sha: string; settings_hash: string; evidence_hash: string; risk_profile: string; execution_evidence?: HistoricalExecutionEvidence };
   scenarios: Record<string, MonthlyScenario>; broker_orders_transmitted?: number; official_validation?: string;
 };
 export function monthlyPayload(month: string, balance: string, speed: MonthlyRequest["speed"], scenario: MonthlyRequest["scenario"], category?: MonthlyRequest["validation_category"]): MonthlyRequest {

@@ -5,6 +5,21 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 @pytest.fixture(autouse=True)
+def isolated_provider_credentials(monkeypatch):
+    from app.config import get_settings
+
+    # Developer .env credentials must never turn a unit test into a broker/data call.
+    for name in (
+        "ALPACA_PAPER_API_KEY", "ALPACA_PAPER_SECRET_KEY",
+        "ALPACA_LIVE_API_KEY", "ALPACA_LIVE_SECRET_KEY",
+    ):
+        monkeypatch.setenv(name, "")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 async def isolated_api_database(request, monkeypatch, tmp_path):
     if request.path.name not in {"test_api.py", "test_autonomy_api.py", "test_monthly_api.py"}:
         yield

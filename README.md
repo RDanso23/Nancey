@@ -438,6 +438,12 @@ Deploy the backend as a long-running FastAPI service with PostgreSQL and Redis. 
 
 ## Known Limitations
 
+The September 1 SPY cache now supports checksum-validated, streaming **research
+feature diagnostics**, not a verified execution replay. No session ran and P/L
+remains null. See [historical execution evidence](docs/HISTORICAL_EXECUTION_EVIDENCE.md)
+for the actual coverage report, remaining blockers, authoritative source
+candidates and zero-download local commands. Live trading remains locked.
+
 Historical-data recovery now adds shared, header-aware throttling, verified
 historical page caching and resumable Parquet acquisition. The Monthly Historical
 Replay selector distinguishes Historical-As-Of from Retrospective research.

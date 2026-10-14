@@ -1,0 +1,275 @@
+{
+  "alpaca_requests": 0,
+  "audited_code": {
+    "git_sha": "e517fbf293c6b32a80559b1c7a3511d60cb5ea2a",
+    "settings_hash": "fe2bdbd010727b8f7c7cc4a81cd49957c817bebac6a6f4cfe7e98cc375012372",
+    "source_hash": "46d21047324fe7bc64457aafa47e7b9a2dd00579e5831bf2c98ba54c3ab0c6e4"
+  },
+  "blockers": [
+    "Exact credential-enabled dynamic universe/realtime driver parity unavailable: archived intraday membership and event scheduling are required, not a fixed daily approximation",
+    "Independent execution evidence unavailable: original publication/revision/delivery, complete halt/LULD receipts and corporate-action entitlement adapters are not enrolled; manifest quality flags cannot self-certify them",
+    "As-of production snapshot volume and universe/driver receipts unavailable; reconstructed regular-session features are research-only",
+    "Historical feed sip differs from frozen production feed iex; no silent feed substitution",
+    "Historical capability missing: point_in_time_bars",
+    "Historical capability missing: historical_halts_complete",
+    "Historical capability missing: corporate_actions_complete",
+    "Historical universe selection does not reproduce frozen production rules",
+    "2026-09-01: past-only production universe missing",
+    "SPY: minute-bar revision/availability evidence missing"
+  ],
+  "cached_session_coverage": [
+    {
+      "bar": {
+        "records": 390
+      },
+      "date": "2026-09-01",
+      "normalization_note": "Frozen execution filters are reported unchanged; raw CTA regular-sale space codes must not be silently relabeled without a verified tape-aware adapter",
+      "prior_bar_dates_available": 20,
+      "quote": {
+        "frozen_filter_eligible": 2363981,
+        "missing_production_volume_inputs": 2363981,
+        "records": 2363981
+      },
+      "symbol": "SPY",
+      "trade": {
+        "frozen_filter_eligible": 0,
+        "records": 545281
+      }
+    }
+  ],
+  "execution_evidence": {
+    "capabilities": [
+      {
+        "capability": "raw_equity_archive",
+        "note": "Content integrity is checked by tape.load; it is not point-in-time proof",
+        "required": true,
+        "status": "AVAILABLE_CHECKSUM_VALIDATED"
+      },
+      {
+        "capability": "point_in_time_bars_and_delivery",
+        "note": "No independently enrolled event/revision/receipt evidence adapter; final bars or reconstructed bars cannot certify availability",
+        "required": true,
+        "source_candidates": [
+          "bars_and_corrections",
+          "vendor_delivery"
+        ],
+        "status": "UNAVAILABLE"
+      },
+      {
+        "capability": "historical_halts_luld",
+        "note": "Complete dated symbol/venue/session coverage, initial state, sequences and gap checks are required",
+        "required": true,
+        "source_candidates": [
+          "halts_and_luld",
+          "halt_search"
+        ],
+        "status": "UNAVAILABLE"
+      },
+      {
+        "capability": "corporate_action_coverage_and_entitlements",
+        "note": "Scope/revision proof plus action-specific position/cash accounting are required; empty results cannot certify absence",
+        "required": true,
+        "source_candidates": [
+          "corporate_actions",
+          "alpaca_actions",
+          "security_master"
+        ],
+        "status": "UNAVAILABLE_OR_UNSUPPORTED"
+      },
+      {
+        "capability": "production_snapshot_volumes",
+        "note": "dailyBar/prevDailyBar and stream volume state cannot be replaced with RTH-only reconstructed volume",
+        "required": true,
+        "source_candidates": [
+          "snapshots_and_universe",
+          "vendor_delivery"
+        ],
+        "status": "UNAVAILABLE"
+      },
+      {
+        "capability": "production_universe_and_driver",
+        "note": "Original most-actives/movers, membership refresh times/failures, curated fallback, feed and event scheduling need recordings; SPY-only is not production parity",
+        "required": true,
+        "source_candidates": [
+          "security_master",
+          "snapshots_and_universe"
+        ],
+        "status": "UNAVAILABLE"
+      },
+      {
+        "capability": "historical_trade_condition_normalization",
+        "note": "Cached raw trades retain CTA tape/venue codes; normalized v1 execution payloads omit them. Frozen filters accept @ but not CTA regular-sale space codes. A tape-aware, audited execution adapter is required; diagnostic aggregation does not change those filters",
+        "required": true,
+        "status": "NOT_VERIFIED"
+      },
+      {
+        "capability": "news_sec_macro_where_used",
+        "note": "Preserve publication/acceptance, revisions and observed receive times for each enabled input",
+        "required": "CONDITIONAL",
+        "source_candidates": [
+          "news_sec_macro"
+        ],
+        "status": "UNAVAILABLE"
+      },
+      {
+        "capability": "historical_options_contracts",
+        "note": "Equities-only archive; no underlying-derived option results",
+        "required": false,
+        "status": "UNAVAILABLE"
+      },
+      {
+        "capability": "preperiod_model_provenance",
+        "note": "Today's frozen model remains retrospective, never historically out-of-sample",
+        "required": false,
+        "status": "NOT_REQUIRED_FOR_EXPLICIT_RETROSPECTIVE"
+      },
+      {
+        "capability": "frozen_feed_parity",
+        "frozen_production_feed": "iex",
+        "historical_feed": "sip",
+        "note": "Changing IEX/SIP changes inputs and is not exact production parity; matching labels alone do not prove snapshot/driver parity",
+        "required": true,
+        "status": "MISMATCH"
+      }
+    ],
+    "execution_verified": false,
+    "fidelity": "VERIFIED_EXECUTION_REPLAY_UNAVAILABLE",
+    "format": "historical-evidence-coverage-v1",
+    "official_validation": "INVALID",
+    "research_backtest": {
+      "execution_verified": false,
+      "note": "Exchange-time reconstructed features are useful diagnostic inputs, not proof of strategy profitability or exact fills",
+      "official_validation": "INVALID",
+      "separate_mode_required": true
+    },
+    "source_manifest_sha256": "7169ca24deb126039b1a3fdae2088c3d67b73df00a26efa2cc6c834ee3f2d8e4",
+    "sources": {
+      "alpaca_actions": {
+        "does_not_prove": "Original announcement visibility, absence of revisions, or action coverage completeness",
+        "supports": "Historical process-date actions; existing downloader can acquire them",
+        "url": "https://docs.alpaca.markets/us/v1.1/reference/corporateactions-1"
+      },
+      "bars_and_corrections": {
+        "does_not_prove": "Original Alpaca/Nancy delivery times or vendor snapshot/cache state",
+        "supports": "SIP trades/quotes, master, admin and LULD files; verify publication timestamps, sequences and correction semantics",
+        "url": "https://www.nyse.com/data-products/catalog/daily-taq"
+      },
+      "corporate_actions": {
+        "does_not_prove": "All markets or implemented position/cash entitlement accounting",
+        "supports": "NYSE Group actions with publish/effective-date filters and security identity",
+        "url": "https://www.nyse.com/publicdocs/nyse/NYSE_Market_Event_Feed_Factsheet.pdf"
+      },
+      "halt_search": {
+        "does_not_prove": "Full intraday LULD bands, reception history, or complete machine-readable scope",
+        "supports": "Official searchable one-year halt history, useful corroboration",
+        "url": "https://www.nasdaqtrader.com/trader.aspx?id=tradinghaltsearch"
+      },
+      "halts_and_luld": {
+        "does_not_prove": "Completeness merely because a halt-search page returned no results",
+        "supports": "CTA/UTP admin and quote/trade LULD message history",
+        "url": "https://www.nyse.com/publicdocs/nyse/data/Daily_TAQ_Client_Spec_v3.3.pdf"
+      },
+      "news_sec_macro": {
+        "does_not_prove": "EDGAR alone provides news/macro feeds or original Nancy reception times",
+        "supports": "Actual timestamped filings plus separately licensed news/macro release and revision histories",
+        "url": "https://www.sec.gov/search-filings/edgar-application-programming-interfaces"
+      },
+      "security_master": {
+        "does_not_prove": "Alpaca's historical most-actives/movers responses and refresh/fallback timing",
+        "supports": "Historical exchange security reference files with licensing/coverage verification",
+        "url": "https://www.nyse.com/market-data/reference"
+      },
+      "snapshots_and_universe": {
+        "does_not_prove": "Regular-session volume sums reproduce dailyBar/prevDailyBar or dynamic screener semantics",
+        "supports": "Record actual snapshot and screener responses, feed, call/receive times and failures prospectively",
+        "url": "https://docs.alpaca.markets/us/reference/stocksnapshots-1"
+      },
+      "vendor_delivery": {
+        "does_not_prove": "A past REST query re-creates original stream arrival order",
+        "supports": "Prospectively capture bars/updated bars, trades/corrections, status and LULD when supplied",
+        "url": "https://docs.alpaca.markets/us/docs/real-time-stock-pricing-data"
+      }
+    },
+    "unverified_quality_assertions": []
+  },
+  "freeze_scope": "Offline diagnostic configuration, not the running production learned state",
+  "mode": "HISTORICAL_EVIDENCE_AUDIT",
+  "net_pnl": null,
+  "network_requests": 0,
+  "official_validation": "INVALID",
+  "ready": false,
+  "real_simulation_passed": false,
+  "research_features": {
+    "cache_reused": true,
+    "comparison": {
+      "expected_regular_minutes": 390,
+      "full_regular_session_interval_coverage": true,
+      "matched_fields": {
+        "close": 390,
+        "high": 390,
+        "low": 390,
+        "open": 390,
+        "volume": 389
+      },
+      "missing_minutes": 0,
+      "missing_regular_intervals": 0,
+      "missing_rest_regular_intervals": 0,
+      "reconstructed_minutes": 390,
+      "rest_minutes": 390,
+      "unusable_minutes": 1
+    },
+    "execution_verified": false,
+    "format": "research-features-v1",
+    "identity": {
+      "datasets": {
+        "bars": "a19b4f86b3c3f7c00786c6edd8a2753dbee5701568505f2540ea004abec8884e",
+        "trades": "a43b82b354c4d58600d6777cd8819b14defb8b6351e7478ac265529b43f9f35a"
+      },
+      "session_date": "2026-09-01",
+      "source_manifest_sha256": "7169ca24deb126039b1a3fdae2088c3d67b73df00a26efa2cc6c834ee3f2d8e4",
+      "symbol": "SPY",
+      "transform_sha256": "bb6aa14f1cfecf004bdd403d4f05af48e759299b5562fe6b2180867179f49fee"
+    },
+    "limitations": [
+      "Raw REST trades may already contain later corrections/cancellations; original reception and sequence order absent",
+      "Completed-minute visibility uses an exchange-time assumption, not proven vendor bar publication",
+      "RTH cumulative volume is NOT production dailyBar or prevDailyBar; premarket/after-hours inputs absent",
+      "Current supplier condition rules are pinned for diagnostics, not proven to be the rules deployed on the session date",
+      "Missing/unknown conditions and missing intervals are not filled synthetically",
+      "Matching final REST bars does not establish point-in-time validity"
+    ],
+    "net_pnl": null,
+    "network_requests": 0,
+    "official_validation": "INVALID",
+    "rule_source": "https://docs.alpaca.markets/us/docs/market-data-faq#how-are-bars-aggregated",
+    "rule_version": "alpaca-minute-conditions-2026-09-21-v1",
+    "rules_asof_session_proven": false,
+    "session_close_ns": 1788292800000000000,
+    "session_date": "2026-09-01",
+    "session_open_ns": 1788269400000000000,
+    "symbol": "SPY",
+    "trade_quality": {
+      "conflicting_identities": 0,
+      "duplicates_suppressed": 0,
+      "equal_timestamp_order_ambiguities": 3671,
+      "invalid_trades": 0,
+      "missing_identity_metadata": 0,
+      "observed_trades": 545281,
+      "unknown_condition_trades": 0
+    },
+    "usage": "RESEARCH_ONLY"
+  },
+  "session_attempt": {
+    "mode": "RETROSPECTIVE_EXECUTION_REPLAY",
+    "net_pnl": null,
+    "reason": "Required validation gates failed; no session/orders attempted",
+    "requested": true,
+    "started": false,
+    "starting_balance": 2000
+  },
+  "session_date": "2026-09-01",
+  "source_manifest_sha256": "7169ca24deb126039b1a3fdae2088c3d67b73df00a26efa2cc6c834ee3f2d8e4",
+  "starting_balance": 2000,
+  "status": "EXECUTION_BLOCKED_RESEARCH_FEATURES_AVAILABLE",
+  "symbol": "SPY"
+}

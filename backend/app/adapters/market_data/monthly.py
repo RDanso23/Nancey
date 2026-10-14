@@ -34,6 +34,8 @@ class MonthlyTapeProvider(MarketDataProvider):
     @classmethod
     def load(cls, settings, directory: Path, clock: datetime):
         manifest = json.loads((directory / "manifest.json").read_text())
+        if manifest.get("usage") == "RESEARCH_ONLY" or manifest.get("format") == "research-features-v1":
+            raise ValueError("Research features cannot be loaded as an execution tape")
         if manifest.get("format") == "indexed-events-v1":
             from app.adapters.market_data.indexed import IndexedMonthlyTapeProvider
 
