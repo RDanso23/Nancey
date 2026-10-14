@@ -31,6 +31,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { classForValidationStatus, parsePositiveIntegerOrNull } from "./validationLab";
 import AutonomyPanel from "./components/AutonomyPanel";
 import MonthlyReplayPanel from "./components/MonthlyReplayPanel";
+import Phase14Panels from "./components/Phase14Panels";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 
@@ -708,6 +709,7 @@ const navItems: Array<{ label: string; icon: LucideIcon; target: string }> = [
   { label: "Paper Auto", icon: CalendarClock, target: "autonomy" },
   { label: "Home", icon: Activity, target: "home" },
   { label: "Practice", icon: CalendarClock, target: "monthly-practice" },
+  { label: "Evidence", icon: DatabaseZap, target: "phase14" },
   { label: "Scanner", icon: Radar, target: "scanner" },
   { label: "Positions", icon: WalletCards, target: "positions" },
   { label: "Orders", icon: SquareStack, target: "orders" },
@@ -1226,6 +1228,7 @@ export default function Home() {
 
         <AutonomyPanel apiBase={API_BASE} onUpdate={refresh} />
         <MonthlyReplayPanel apiBase={API_BASE} />
+        <Phase14Panels apiBase={API_BASE} />
         <section className="practice-panel panel-anchor" id="practice" aria-label="Replay Practice controls">
           <div className="practice-header">
             <div>
