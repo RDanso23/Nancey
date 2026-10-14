@@ -1260,6 +1260,35 @@ h1 {
 .monthly-panel .practice-actions a { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 10px; min-height: 36px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: var(--surface); text-decoration: none; font-size: 12px; }
 .monthly-signal { padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
 .monthly-signal pre { overflow: auto; max-height: 260px; font-size: 11px; }
+.evidence-area { min-width: 0; }
+.evidence-access { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin: 18px 0; }
+.evidence-access label { display: grid; gap: 6px; font-size: 12px; width: min(320px, 100%); }
+.evidence-access input { width: 100%; min-height: 36px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--ink); padding: 8px; }
+.evidence-access button { width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 4px; cursor: pointer; }
+.evidence-access .banner { flex-basis: 100%; margin: 0; }
+.evidence-area .practice-panel { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.evidence-area .practice-panel > * { min-width: 0; max-width: 100%; }
+.evidence-area .blockers { overflow-wrap: anywhere; }
+.evidence-area ul.blockers { display: block; padding-left: 20px; }
+.evidence-area ul.blockers li { margin: 6px 0; line-height: 1.5; }
+.evidence-area h2 { font-size: 20px; margin: 8px 0; }
+.evidence-controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.evidence-controls label { min-width: 0; max-width: 100%; }
+.evidence-controls input, .evidence-controls select { width: 100%; min-width: 0; }
+.evidence-warning { color: var(--warning); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.evidence-checkboxes { display: flex; flex-wrap: wrap; gap: 16px; margin: 16px 0; font-size: 12px; }
+.evidence-checkboxes label, .evidence-checkbox { display: flex; align-items: center; gap: 8px; }
+.evidence-area input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 16px; }
+.evidence-area .practice-grid > dl { margin: 0; min-width: 0; padding: 12px 0; }
+.evidence-area dt { color: var(--muted); font-size: 11px; }
+.evidence-area dd { margin: 5px 0 16px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.evidence-area .practice-actions button { white-space: normal; max-width: 100%; min-height: 38px; }
+.evidence-area .practice-actions svg { flex-shrink: 0; }
+.evidence-coverage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 24px; margin: 16px 0; }
+.evidence-coverage > div { display: flex; justify-content: space-between; gap: 10px; min-width: 0; font-size: 11px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.evidence-coverage span, .evidence-coverage strong { overflow-wrap: anywhere; }
+@media (max-width: 1100px) { .evidence-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); } .evidence-coverage { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .evidence-controls { grid-template-columns: minmax(0, 1fr); } .evidence-area .practice-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } .evidence-area .practice-actions button { width: 100%; } .evidence-coverage { grid-template-columns: minmax(0, 1fr); } }
 .monthly-freeze { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 20px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 780px) { .monthly-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .monthly-charts, .monthly-tables { grid-template-columns: minmax(0, 1fr); } .monthly-panel h2 { font-size: 17px; } }
 @media (max-width: 780px) { .monthly-panel .practice-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } .monthly-panel .practice-actions button { width: 100%; } }

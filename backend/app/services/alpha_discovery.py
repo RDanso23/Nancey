@@ -40,6 +40,7 @@ from app.services.alpha_calibration import (
 )
 from app.services.alpha_scanner import build_alpha_scanner
 from app.services.alpha_traders import AlphaPaperTrader
+from app.services.evidence_hooks import observe
 from app.services.market_clock import EASTERN
 from app.services.replay_session import ReplayPracticeTrader
 
@@ -1373,6 +1374,7 @@ def install_dynamic_universe(provider: AlpacaBasicProvider, settings: Settings) 
         if not headers:
             return list(self._discovery_symbols)
         candidates: list[str] = []
+        observe(self, "universe.request", {"most_actives": {"by": "volume", "top": 40}, "movers": {"top": 20}, "feed": settings.nancy_realtime_market_data_feed})
         try:
             async with httpx.AsyncClient(
                 base_url=settings.alpaca_market_data_base_url,
@@ -1391,14 +1393,17 @@ def install_dynamic_universe(provider: AlpacaBasicProvider, settings: Settings) 
                     ),
                 )
             if active_response.status_code < 400:
+                observe(self, "universe.response", {"kind": "most_actives", "payload": active_response.json(), "status": active_response.status_code})
                 for item in active_response.json().get("most_actives") or []:
                     candidates.append(str(item.get("symbol") or "").upper())
             if mover_response.status_code < 400:
                 mover_payload = mover_response.json()
+                observe(self, "universe.response", {"kind": "movers", "payload": mover_payload, "status": mover_response.status_code})
                 for bucket in ("gainers", "losers"):
                     for item in mover_payload.get(bucket) or []:
                         candidates.append(str(item.get("symbol") or "").upper())
         except (httpx.HTTPError, ValueError, TypeError):
+            observe(self, "universe.refresh_failure", {"fallback": "curated_discovery"})
             candidates = []
 
         ordered: list[str] = []
@@ -1409,6 +1414,7 @@ def install_dynamic_universe(provider: AlpacaBasicProvider, settings: Settings) 
         limit = min(30, max(10, int(settings.nancy_realtime_symbol_limit)))
         self._discovery_symbols = ordered[:limit]
         self._discovery_symbols_at = now
+        observe(self, "universe.membership", {"symbols": self._discovery_symbols, "production_cache_refresh_marker": now, "curated_fallback_included": True, "screener_candidates": candidates})
         return list(self._discovery_symbols)
 
     provider.list_tradable_symbols = MethodType(list_discovery_symbols, provider)

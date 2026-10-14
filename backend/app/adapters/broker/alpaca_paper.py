@@ -9,6 +9,7 @@ from app.adapters.broker.paper import PaperBroker
 from app.config import Settings
 from app.domain.enums import OrderSide, OrderStatus, OrderType, TradingMode
 from app.domain.schemas import AccountSnapshot, Order, Position, utc_now
+from app.services.evidence_hooks import observe
 
 
 class BrokerStateUncertain(RuntimeError):
@@ -56,7 +57,14 @@ class AlpacaPaperBroker(PaperBroker):
             transport=self.transport,
             follow_redirects=False,
         ) as client:
-            return await client.request(method, path, headers=headers, **kwargs)
+            response = await client.request(method, path, headers=headers, **kwargs)
+            if path.startswith("/v2/orders"):
+                try:
+                    payload = response.json() if response.content else None
+                except ValueError:
+                    payload = {"response_body_unparseable": True}
+                observe(self, "paper.http", {"method": method, "path": path, "request": kwargs.get("json"), "response": payload, "status": response.status_code})
+            return response
 
     async def get_account(self):
         response = await self._request("GET", "/v2/account")

@@ -1,5 +1,13 @@
 # Full Nancy
 
+## Phase 14 Research and Forward Evidence
+
+Historical Research and Forward Validation are separate, private systems.
+Research uses real cached inputs with explicit approximations; missing execution
+evidence still blocks financial results. Observation-only recording never starts
+Paper. Live remains locked. See [architecture, actual results, limitations and
+Mac commands](docs/PHASE14_RESEARCH_AND_FORWARD_VALIDATION.md).
+
 ## Monthly Historical Replay
 
 The Parquet conversion, indexed streaming and exact paused-recovery changes are

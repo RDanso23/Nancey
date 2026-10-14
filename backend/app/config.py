@@ -6,6 +6,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    nancy_phase14_dir: str = "validation-evidence"
+    nancy_research_disk_budget_mb: int = Field(default=8192, ge=512)
+    nancy_forward_queue_size: int = Field(default=4096, ge=64, le=65536)
+    nancy_forward_queue_bytes_mb: int = Field(default=32, ge=4, le=512)
+    nancy_forward_segment_events: int = Field(default=20000, ge=100, le=1000000)
+    nancy_forward_disk_budget_mb: int = Field(default=1024, ge=16)
+    nancy_forward_min_free_mb: int = Field(default=128, ge=1)
+    nancy_phase14_control_token: SecretStr | None = None
     nancy_monthly_archive_dir: str = "historical-archives"
     nancy_historical_cache_dir: str = "historical-cache"
     nancy_historical_data_rpm: int = Field(default=120, ge=1, le=10000)

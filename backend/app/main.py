@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.api.monthly import router as monthly_router
+from app.api.phase14 import router as phase14_router
 from app.api.routes import router
 from app.config import get_settings
 from app.persistence.database import engine
@@ -13,7 +14,9 @@ from app.persistence.execution_lease import ExecutionLease
 from app.persistence.models import Base
 from app.services.alpha_realtime import AlphaRealtimeEventBrain
 from app.services.alpha_runtime import install_alpha_runtime
+from app.services.forward_recorder import ForwardRecorder
 from app.services.monthly_replay import MonthlyHistoricalReplay
+from app.services.research_backtest import ResearchBacktest
 from app.services.trading_engine import get_runtime
 
 logger = structlog.get_logger()
@@ -33,6 +36,10 @@ async def runtime_lifespan(app: FastAPI):
         await runtime.initialize()
         runtime.monthly_replay = MonthlyHistoricalReplay(runtime)
         await runtime.monthly_replay.initialize()
+        runtime.research_backtest = ResearchBacktest(runtime)
+        await runtime.research_backtest.initialize()
+        runtime.forward_recorder = ForwardRecorder(runtime)
+        await runtime.forward_recorder.initialize()
         if isinstance(runtime.market_data, AlpacaBasicProvider):
             realtime_brain = AlphaRealtimeEventBrain(
                 settings=settings, market_data=runtime.market_data,
@@ -64,7 +71,13 @@ async def runtime_lifespan(app: FastAPI):
                     if realtime_brain is not None:
                         await realtime_brain.stop()
                 finally:
-                    await runtime.autonomy.shutdown()
+                    try:
+                        await runtime.autonomy.shutdown()
+                    finally:
+                        if getattr(runtime, "research_backtest", None):
+                            await runtime.research_backtest.shutdown()
+                        if getattr(runtime, "forward_recorder", None):
+                            await runtime.forward_recorder.shutdown()
                     logger.info("nancy_runtime_stopped")
 
 
@@ -84,7 +97,7 @@ app = FastAPI(
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3001", "http://127.0.0.1:3001"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -141,3 +154,4 @@ async def after_hours_run(request: Request) -> dict[str, object]:
 
 app.include_router(router)
 app.include_router(monthly_router)
+app.include_router(phase14_router)
