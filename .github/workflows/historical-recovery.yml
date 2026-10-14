@@ -1,11 +1,6 @@
 name: Historical data recovery (read-only)
 on:
-  pull_request:
-    paths:
-      - 'backend/app/services/historical*.py'
-      - 'backend/app/services/model_provenance.py'
-      - 'scripts/historical_recovery.py'
-      - '.github/workflows/historical-recovery.yml'
+  # Acquisition requires deliberate dispatch; offline evidence edits must not download tape.
   workflow_dispatch:
     inputs:
       session_date:
@@ -41,10 +36,10 @@ jobs:
           restore-keys: alpaca-historical-cache-v1-
       - run: pip install -e backend
       - name: Acquire real SPY SIP bars plus warmup; probe September quotes/trades
-        if: github.event_name != 'workflow_dispatch' || inputs.session_date == ''
+        if: inputs.session_date == ''
         run: python scripts/historical_recovery.py --symbols SPY --kinds bars --download --probe --output reports/historical-recovery/spy
       - name: Inventory all current candidates (not historical-universe proof)
-        if: github.event_name != 'workflow_dispatch' || inputs.session_date == ''
+        if: inputs.session_date == ''
         run: python scripts/historical_recovery.py --output reports/historical-recovery/all-candidates
       - name: Acquire complete real SPY SIP session and convert verified Parquet
         if: github.event_name == 'workflow_dispatch' && inputs.session_date != ''

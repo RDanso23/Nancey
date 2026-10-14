@@ -39,7 +39,7 @@ jobs:
           PY
 
       - name: Ruff changed code
-        run: ruff check --config pyproject.toml app ../tests/backend ../scripts/monthly_historical.py ../scripts/historical_recovery.py ../scripts/execution_archive.py
+        run: ruff check --config pyproject.toml app ../tests/backend ../scripts/monthly_historical.py ../scripts/historical_recovery.py ../scripts/execution_archive.py ../scripts/historical_evidence.py
 
       - name: Pytest
         run: pytest -q

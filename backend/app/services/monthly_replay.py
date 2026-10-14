@@ -27,6 +27,7 @@ from app.services.alpha_profit_v4 import (
     build_v4_alpha_scanner,
 )
 from app.services.alpha_profit_v4_validation import WalkForwardAlphaProfitV4Brain
+from app.services.historical_evidence import capability_report
 from app.services.historical_requests import resolve_cache_directory
 from app.services.market_clock import EASTERN, MarketClock
 from app.services.monthly_checkpoint import capture, restore
@@ -158,6 +159,13 @@ class MonthlyHistoricalReplay:
             blockers.append(f"Real historical archive unavailable ({type(exc).__name__}). Need timestamped bars, quotes, trades for every frozen symbol/session and warmup; demo fallback prohibited.")
         if tape:
             m = tape.manifest
+            evidence = capability_report(m, request.validation_category, self.settings)
+            snapshot["execution_evidence"] = evidence
+            if m.get("real_data") is True:
+                blockers.append("Independent execution evidence unavailable: original publication/revision/delivery, complete halt/LULD receipts and corporate-action entitlement adapters are not enrolled; manifest quality flags cannot self-certify them")
+                blockers.append("As-of production snapshot volume and universe/driver receipts unavailable; reconstructed regular-session features are research-only")
+                if m.get("feed") != self.settings.nancy_realtime_market_data_feed:
+                    blockers.append(f"Historical feed {m.get('feed')} differs from frozen production feed {self.settings.nancy_realtime_market_data_feed}; no silent feed substitution")
             snapshot["data_manifest_sha256"] = fingerprint(m)
             snapshot["historical_feed"] = m.get("feed")
             snapshot["data_file_checksums"] = copy.deepcopy(m.get("files", []))
@@ -243,7 +251,7 @@ class MonthlyHistoricalReplay:
 
     async def preflight(self, request):
         snapshot, sessions, tape, blockers = self._preflight(request)
-        return {"ready": not blockers, "blockers": blockers, "freeze": snapshot, "sessions": canonical(sessions), "data": tape.manifest if tape else None}
+        return {"ready": not blockers, "blockers": blockers, "freeze": snapshot, "sessions": canonical(sessions), "data": tape.manifest if tape else None, "execution_evidence": snapshot.get("execution_evidence")}
 
     async def start(self, request, auto_loop=True):
         async with self._lock:
