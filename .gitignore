@@ -11,6 +11,7 @@ __pycache__/
 *.egg-info/
 node_modules/
 .next/
+.next-*/
 *.tsbuildinfo
 *.engine.lock
 out/
@@ -21,6 +22,8 @@ test-results/
 playwright-report/
 historical-archives/
 historical-cache/
+validation-evidence/
+/reports/phase14-private/
 /reports/historical-recovery/
 /reports/execution-archive/
 

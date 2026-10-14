@@ -11,6 +11,7 @@ from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
 from app.domain.enums import PaperSessionState
 from app.domain.schemas import Bar, Quote
+from app.services.evidence_hooks import observe
 from app.services.paper_session import AutonomousPaperTrader
 
 logger = structlog.get_logger()
@@ -147,6 +148,7 @@ class RealtimeEventBrain:
                     close_timeout=5,
                 ) as socket:
                     await self._authenticate(socket)
+                    observe(self.market_data, "connection.connected", {"feed": self.settings.nancy_realtime_market_data_feed})
                     await socket.send(
                         json.dumps(
                             {
@@ -171,6 +173,7 @@ class RealtimeEventBrain:
                 if not self._running:
                     return
                 self.reconnects += 1
+                observe(self.market_data, "connection.reconnect", {"error": type(exc).__name__, "backoff_seconds": backoff})
                 logger.warning(
                     "nancy_realtime_stream_reconnect",
                     error=exc.__class__.__name__,
@@ -207,6 +210,7 @@ class RealtimeEventBrain:
         )
 
     async def _handle_message(self, message: dict[str, Any]) -> None:
+        observe(self.market_data, "market.raw", {"feed": self.settings.nancy_realtime_market_data_feed, "provider": "alpaca", "message": message})
         message_type = str(message.get("T") or "")
         symbol = str(message.get("S") or "")
         if not symbol:

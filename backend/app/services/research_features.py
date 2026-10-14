@@ -35,18 +35,18 @@ def raw_records(ingestor, query, report):
                     yield ns, raw
 
 
-def reconstruct_session(settings, ingestor, archive_dir, session_date, symbol, output_dir, tape=None):
+def reconstruct_session(settings, ingestor, archive_dir, session_date, symbol, output_dir, tape=None, feed="sip"):
     exchange = MarketClock(settings).calendar
     day = pd.Timestamp(session_date)
     if not exchange.is_session(day):
         raise ValueError("No exchange session on selected historical date")
     start, end = exchange.session_open(day), exchange.session_close(day)
     tape = tape or MonthlyTapeProvider.load(settings, Path(archive_dir), start.to_pydatetime())
-    if tape.manifest.get("real_data") is not True or tape.manifest.get("source") != "alpaca" or tape.manifest.get("feed") != "sip":
+    if feed not in {"sip", "iex"} or tape.manifest.get("real_data") is not True or tape.manifest.get("source") != "alpaca" or tape.manifest.get("feed") != feed:
         raise ValueError("Research requires real cached SIP data, not demo/IEX substitution")
     reports, queries = {}, {}
     for kind in ("bars", "trades"):
-        query = ingestor.query(symbol, kind, start.to_pydatetime(), end.to_pydatetime(), "sip")
+        query = ingestor.query(symbol, kind, start.to_pydatetime(), end.to_pydatetime(), feed)
         report = ingestor.inspect(query)
         if report["status"] != "DOWNLOAD_COMPLETE":
             raise ValueError(f"Complete cached {symbol} {kind} unavailable")

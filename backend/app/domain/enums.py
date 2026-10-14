@@ -6,6 +6,7 @@ class TradingMode(StrEnum):
     LIVE = "live"
     REPLAY_PRACTICE = "replay_practice"
     MONTHLY_HISTORICAL_REPLAY = "monthly_historical_replay"
+    RESEARCH_BACKTEST = "retrospective_research_backtest"
 
 
 class MarketDataMode(StrEnum):

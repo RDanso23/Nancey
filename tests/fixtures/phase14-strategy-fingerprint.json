@@ -1,0 +1,27 @@
+{
+  "reference": "1ab54dd5a7efa7ccb2dc14b68a2069d7ef1a79d0",
+  "fingerprints": {
+    "backend/app/config.py": "e1d2c729331ae547fc34b71894838336586ce8f311909aaa0a3fa72f89905f49",
+    "backend/app/domain/enums.py": "eafd1e3790db502c871c1688d5990a317d2bdbca40736abf83f49305060c23ab",
+    "backend/app/domain/schemas.py": "da2d7ec25c6da66a76603205e5119b3811ea2ad49e551a0364084e3c54a7a954",
+    "backend/app/domain/risk.py": "c0d02994fc090f69a63144f6c7f440cdd47c2c73f9449a35de61e2c1c7a52def",
+    "backend/app/domain/composite.py": "249ba0f65937c06652081cfad7947915ea5e2a885980e1af55272490d10ef955",
+    "backend/app/domain/scoring.py": "b9d65d8b31fe3066a104b0eec4a37adb5ffec715a09184e4d0464bdca7447c1b",
+    "backend/app/domain/chart.py": "f118cca7b4214a867e01900620633fcead94667307723fff758d456074f49877",
+    "backend/app/domain/trend.py": "51d96d78e71ce9bcf59f3f8ee419ce0b7d93f286317c15b2f6f4392432b0db4b",
+    "backend/app/domain/strategies.py": "7f34352fff30023cbefc2eb1a7291f173c3b257fe50d4749cd93fd1621b7e131",
+    "backend/app/services/alpha_brain.py": "fb85c3499de3b7dea1c82d168e005e7b1970c478eaa48c9eb59c8ac99ebea583",
+    "backend/app/services/alpha_calibration.py": "ee1caf1ba913a82db467b4feb17022ed0ca5c557c36ddc20917d4385658847a4",
+    "backend/app/services/alpha_discovery.py": "05c92a14cd0e7761574c089817d20ea4139bd97c7c76259c0901b9d2ddcb5d07",
+    "backend/app/services/alpha_scanner.py": "1320e0a4a2d235afc73aac461891759c210bbae552dcd2d150531351c1c23c5e",
+    "backend/app/services/alpha_profit_v4.py": "cb1bdc4ee86391ad9dabb537feba8fb726f77bf6d0366ccba4592523c3930f68",
+    "backend/app/services/alpha_traders.py": "b7da307647e30734c36663be645fe7b9599ad2d7670b756a755dc387f1194d07",
+    "backend/app/services/paper_session.py": "dd1167bb052e2bbcdafd870dfc43e755c8ef284891970d938c71b9587f43fd71",
+    "backend/app/services/autonomy.py": "7d7c5750af5f0072934fed9c197b066bd6fc829f70430716742eb228ccc9c4de",
+    "backend/app/adapters/market_data/alpaca.py": "8f177a60a29ed2ed45f1bc7f4729164df9f5797c586e41f931b5a3ed384e5191",
+    "backend/app/adapters/broker/alpaca_paper.py": "e499f617e68492974a29bcb077661b231fe67d97c6ef9afb22571c390ce349d5",
+    "backend/app/adapters/market_data/monthly.py": "dcc84a149b545ce49c2548777dfeef3ee0f93e9d024923bbc92bee78c704bd12",
+    "backend/app/adapters/broker/monthly.py": "c86085427ce6f6a4dc6b35f275db065c5a068755f175d9bdc67e78c32f275d18",
+    "backend/app/services/monthly_replay.py": "d0aadddc7c8a69115ee7966eb9d8d8d943cb24974bf6aa46265b74c9d95bbbd6"
+  }
+}

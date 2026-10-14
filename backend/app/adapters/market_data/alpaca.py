@@ -8,6 +8,7 @@ from app.adapters.market_data.base import MarketDataProvider
 from app.config import Settings
 from app.domain.enums import MarketDataMode
 from app.domain.schemas import Bar, DataCapability, Quote
+from app.services.evidence_hooks import observe
 
 DEFAULT_SYMBOLS = [
     "AAPL",
@@ -138,6 +139,7 @@ class AlpacaBasicProvider(MarketDataProvider):
                     )
                     response.raise_for_status()
                     payload = response.json()
+                observe(self, "provider.snapshot.response", {"feed": self.settings.nancy_realtime_market_data_feed, "symbols": missing, "payload": payload})
                 for symbol in missing:
                     snapshot = payload.get(symbol, {})
                     item = snapshot.get("latestQuote", {})
@@ -156,8 +158,8 @@ class AlpacaBasicProvider(MarketDataProvider):
                         )
                         quotes[symbol] = quote
                         self.update_realtime_quote(quote)
-            except httpx.HTTPError:
-                pass
+            except httpx.HTTPError as exc:
+                observe(self, "provider.snapshot.error", {"type": type(exc).__name__, "symbols": missing})
 
         for symbol in missing:
             if symbol not in quotes and not headers:
@@ -219,6 +221,7 @@ class AlpacaBasicProvider(MarketDataProvider):
                     )
                     response.raise_for_status()
                     payload = response.json().get("bars", [])
+                    observe(self, "provider.bars.response", {"symbol": symbol, "timeframe": timeframe, "feed": self.settings.nancy_realtime_market_data_feed, "bars": payload})
                     if payload:
                         return [
                             Bar(

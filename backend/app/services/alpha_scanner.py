@@ -19,6 +19,7 @@ from app.domain.scoring import OpportunityScorer
 from app.domain.strategies import StrategyContext, StrategyRegistry
 from app.domain.trend import TrendIntelligenceEngine
 from app.services.alpha_brain import AlphaIntelligenceBrain
+from app.services.evidence_hooks import encoded_arguments, observe
 from app.services.market_clock import MarketClock
 from app.services.scanner import MarketScanner
 
@@ -317,7 +318,9 @@ class AlphaMarketScanner(MarketScanner):
         }
         trend = self.trend_engine.score(symbol, bars_by_timeframe)
         chart = self.chart_engine.analyze(symbol, bars)
+        observe(self.market_data, "feature.input", lambda: encoded_arguments((symbol, quote, bars, trend, chart), {}))
         self.alpha.observe_market(symbol, quote, bars, trend, chart)
+        observe(self.market_data, "feature.output", lambda: {"symbol": symbol, "values": self.alpha.features[symbol].copy()})
         true_rs = self._true_relative_strength(bars)
         self.alpha.features[symbol].update(
             {
