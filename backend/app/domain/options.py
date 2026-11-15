@@ -19,6 +19,18 @@ class OptionContract(BaseModel):
 
 
 class OptionsIntelligenceEngine:
+    @staticmethod
+    def valid_quote(contract: OptionContract) -> bool:
+        """Fail closed for invalid or crossed option quotes."""
+        from math import isfinite
+
+        return (
+            isfinite(contract.bid)
+            and isfinite(contract.ask)
+            and 0 <= contract.bid <= contract.ask
+            and contract.ask > 0
+        )
+
     def rank_long_premium(self, contracts: list[OptionContract]) -> list[OptionContract]:
         def quality(contract: OptionContract) -> float:
             mid = (contract.bid + contract.ask) / 2
@@ -27,7 +39,7 @@ class OptionsIntelligenceEngine:
             delta_quality = 1 - abs((abs(contract.delta or 0.45)) - 0.45)
             return liquidity * delta_quality - spread * 1000
 
-        return sorted(contracts, key=quality, reverse=True)
+        return sorted((c for c in contracts if self.valid_quote(c)), key=quality, reverse=True)
 
 
 class ExpectedMoveEngine:
