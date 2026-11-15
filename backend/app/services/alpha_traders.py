@@ -166,7 +166,7 @@ class AlphaPaperTrader(AutonomousPaperTrader):
 
     async def _partial_profit(self, managed: ManagedPosition) -> PositionManagementDecision:
         decision = await super()._partial_profit(managed)
-        if managed.qty > 0:
+        if decision.qty > 0 and managed.qty > 0:
             risk = abs(managed.entry_price - managed.initial_stop_price)
             managed.target_price = round(
                 managed.entry_price
@@ -187,6 +187,8 @@ class AlphaPaperTrader(AutonomousPaperTrader):
         reason: str,
     ) -> PositionManagementDecision:
         decision = await super()._exit_position(managed, reason)
+        if managed.symbol in self.positions:
+            return decision
         self._entry_cooldowns[managed.symbol] = utc_now()
         journal = await self._load_journal(managed.journal_id)
         if journal:
@@ -349,6 +351,8 @@ class AlphaReplayTrader(ReplayPracticeTrader):
         reason: str,
     ) -> PositionManagementDecision:
         decision = await super()._exit_position(managed, reason)
+        if managed.symbol in self.positions:
+            return decision
         self._entry_cooldowns[managed.symbol] = self.status.simulated_clock or utc_now()
         journal = await self._load_journal(managed.journal_id)
         if journal:

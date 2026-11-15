@@ -3,7 +3,6 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
 from app.domain.chart import ChartIntelligenceEngine

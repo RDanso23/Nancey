@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,10 +11,15 @@ class Settings(BaseSettings):
         env_prefix="",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     nancy_env: str = "development"
     nancy_secret_key: SecretStr = Field(default=SecretStr("change-me-before-live"))
+    nancy_api_token: SecretStr | None = None
+    nancy_cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
     nancy_database_url: str = "sqlite+aiosqlite:///./nancy.db"
     nancy_redis_url: str = "redis://localhost:6379/0"
     nancy_trading_mode: Literal["paper", "live"] = "paper"
@@ -218,6 +223,19 @@ class Settings(BaseSettings):
     alpaca_live_base_url: str = "https://api.alpaca.markets"
 
     openai_api_key: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def validate_production_access(self) -> "Settings":
+        if self.nancy_env.strip().lower() in {"production", "prod"}:
+            token = self.nancy_api_token.get_secret_value() if self.nancy_api_token else ""
+            placeholder = token.lower().startswith(("change-me", "changeme", "replace-me", "your-token"))
+            if len(token) < 32 or token != token.strip() or placeholder or len(set(token)) < 8:
+                raise ValueError(
+                    "NANCY_API_TOKEN must be a generated secret of at least 32 characters "
+                    "in production; generate one with python -c 'import secrets; "
+                    "print(secrets.token_urlsafe(32))'"
+                )
+        return self
 
     @property
     def is_live_configured(self) -> bool:

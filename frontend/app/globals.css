@@ -217,6 +217,7 @@ h1 {
 }
 
 .control-strip button,
+.connection-panel button,
 .segmented button,
 .panel-action {
   min-height: 38px;
@@ -234,12 +235,14 @@ h1 {
 }
 
 .control-strip button:hover,
+.connection-panel button:hover,
 .segmented button:hover,
 .panel-action:hover {
   border-color: #aeb9b2;
 }
 
 .control-strip button:disabled,
+.connection-panel button:disabled,
 .segmented button:disabled,
 .panel-action:disabled {
   opacity: 0.58;
@@ -480,6 +483,7 @@ h1 {
 .validation-block {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 10px;
   border: 1px solid var(--line);
@@ -632,6 +636,7 @@ h1 {
 .limit-list,
 .journal-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
 }
 
@@ -1010,6 +1015,7 @@ h1 {
 
 .health-row div {
   min-width: 0;
+  flex: 1;
 }
 
 .health-row strong,
@@ -1018,6 +1024,11 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.health-row span {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .segmented {
@@ -1208,4 +1219,43 @@ h1 {
   .footer-line {
     display: grid;
   }
+}
+.connection-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.connection-panel p {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.connection-panel form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.connection-panel label { font-size: 12px; }
+.connection-panel input {
+  width: 220px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
 }

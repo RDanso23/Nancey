@@ -1,5 +1,6 @@
 import asyncio
 from collections import Counter
+from contextlib import suppress
 from datetime import datetime
 
 from app.adapters.broker.paper import PaperBroker
@@ -85,6 +86,8 @@ class ReplayPracticeTrader:
         self.latest_snapshot = ScannerSnapshot()
         self.latest_report: ReplayDayReport | None = None
         self._task: asyncio.Task[None] | None = None
+        self._tick_lock = asyncio.Lock()
+        self._tick_owner: asyncio.Task | None = None
 
     async def reconcile_on_startup(self) -> None:
         latest = await self.repository.latest_replay_session()
@@ -127,7 +130,12 @@ class ReplayPracticeTrader:
             await self._save_status()
 
     async def start(self, config: ReplayPracticeConfig) -> ReplayPracticeStatus:
-        await self.stop(generate_report=False) if self.status.state == ReplaySessionState.RUNNING else None
+        if self.status.state in {
+            ReplaySessionState.RUNNING, ReplaySessionState.PAUSED, ReplaySessionState.HALTED,
+        } or self.positions:
+            await self.stop(generate_report=False)
+            if self.positions:
+                return await self.get_status()
         self._configure_engines(config)
         assert self.market_data is not None
 
@@ -161,6 +169,7 @@ class ReplayPracticeTrader:
         return await self.get_status()
 
     async def pause(self) -> ReplayPracticeStatus:
+        await self._cancel_loop()
         if self.status.state == ReplaySessionState.RUNNING:
             self.status.state = ReplaySessionState.PAUSED
             self.status.nancy_state = NancyState.PAUSED
@@ -168,8 +177,28 @@ class ReplayPracticeTrader:
             await self._save_status()
         return await self.get_status()
 
+    async def shutdown(self) -> None:
+        """Persist a paused replay without submitting synthetic liquidation orders."""
+        await self.pause()
+
+    async def _cancel_loop(self) -> None:
+        # A risk halt can originate inside a scheduled or manually requested tick.
+        # That tick already owns the mutation lock and must finish its persistence.
+        if asyncio.current_task() in (self._tick_owner, self._task):
+            return
+        async with self._tick_lock:
+            # Wait for any fill, journal, and position writes to finish before
+            # cancelling a sleeping loop. Cancelling mid-tick can orphan exposure.
+            task, self._task = self._task, None
+            if task is not None:
+                if not task.done():
+                    task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
     async def resume(self) -> ReplayPracticeStatus:
         if self.status.state in {ReplaySessionState.PAUSED, ReplaySessionState.HALTED}:
+            await self._cancel_loop()
             if self.status.state == ReplaySessionState.HALTED:
                 self.status.risk_events = [
                     event for event in self.status.risk_events if event != "Replay user emergency halt"
@@ -187,11 +216,14 @@ class ReplayPracticeTrader:
         return await self.get_status()
 
     async def stop(self, generate_report: bool = True) -> ReplayPracticeStatus | ReplayDayReport:
-        if self.status.state in {ReplaySessionState.RUNNING, ReplaySessionState.PAUSED, ReplaySessionState.HALTED}:
+        await self._cancel_loop()
+        if self.status.state in {ReplaySessionState.RUNNING, ReplaySessionState.PAUSED, ReplaySessionState.HALTED} or self.positions:
             await self._exit_all_positions("practice_stopped")
-            self.status.state = ReplaySessionState.STOPPED
+            self.status.state = ReplaySessionState.HALTED if self.positions else ReplaySessionState.STOPPED
             self.status.stopped_at = utc_now()
-            self.status.last_action = "stopped"
+            self.status.last_action = "halted_unclosed_positions" if self.positions else "stopped"
+            if self.positions:
+                self._record_unclosed_positions()
             await self._save_status()
             if generate_report:
                 self.latest_report = await self.generate_report()
@@ -229,6 +261,7 @@ class ReplayPracticeTrader:
         return {"action": "replay_risk_reduced", "status": (await self.get_status()).model_dump(mode="json")}
 
     async def emergency_halt(self) -> ReplayPracticeStatus:
+        await self._cancel_loop()
         self.status.state = ReplaySessionState.HALTED
         self.status.nancy_state = NancyState.HALTED
         if "Replay user emergency halt" not in self.status.risk_events:
@@ -240,6 +273,14 @@ class ReplayPracticeTrader:
         return await self.get_status()
 
     async def tick(self, advance_minutes: int = 1) -> dict[str, object]:
+        async with self._tick_lock:
+            self._tick_owner = asyncio.current_task()
+            try:
+                return await self._tick(advance_minutes)
+            finally:
+                self._tick_owner = None
+
+    async def _tick(self, advance_minutes: int = 1) -> dict[str, object]:
         if self.status.state != ReplaySessionState.RUNNING:
             return {"action": "skipped", "reason": f"replay session is {self.status.state}"}
         if not self.market_data or not self.broker or not self.scanner:
@@ -446,6 +487,8 @@ class ReplayPracticeTrader:
                 self.status.risk_events.append(f"Replay loop failed closed: {exc.__class__.__name__}")
                 self.status.last_action = "halted_replay_loop_failure"
                 await self._save_status()
+                return
+            if self.status.state != ReplaySessionState.RUNNING:
                 return
             if self.status.speed == ReplaySpeed.ONE_X:
                 await asyncio.sleep(60)
@@ -669,6 +712,8 @@ class ReplayPracticeTrader:
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=qty, order_type=OrderType.MARKET)
         )
+        if order.filled_qty <= 0:
+            return await self._unfilled_exit(managed, order, "partial_profit_rejected")
         realized = ((order.filled_avg_price or managed.current_price) - managed.entry_price) * order.filled_qty
         managed.qty = max(0, managed.qty - order.filled_qty)
         managed.partial_profit_taken = True
@@ -725,10 +770,25 @@ class ReplayPracticeTrader:
         order = await self.broker.submit_order(
             Order(symbol=managed.symbol, side=OrderSide.SELL, qty=managed.qty, order_type=OrderType.MARKET)
         )
+        if order.filled_qty <= 0:
+            return await self._unfilled_exit(managed, order, reason)
         exit_price = order.filled_avg_price or managed.current_price
         realized = (exit_price - managed.entry_price) * order.filled_qty
+        managed.qty = max(0.0, round(managed.qty - order.filled_qty, 6))
         managed.current_price = exit_price
-        managed.last_action = reason
+        managed.last_action = "partial_exit" if managed.qty > 0 else reason
+        if managed.qty > 0:
+            await self.repository.upsert_replay_position(managed, self.status.session_id)
+            await self._append_management_action(managed, "partial_exit", reason, order, realized_pnl=realized)
+            return PositionManagementDecision(
+                symbol=managed.symbol,
+                action="partial_exit",
+                reason=reason,
+                qty=order.filled_qty,
+                order=order,
+                price=exit_price,
+                timestamp=self.status.simulated_clock or utc_now(),
+            )
         journal = await self._load_journal(managed.journal_id)
         if journal:
             journal.decision = JournalDecision.EXITED
@@ -750,6 +810,21 @@ class ReplayPracticeTrader:
             qty=order.filled_qty,
             order=order,
             price=exit_price,
+            timestamp=self.status.simulated_clock or utc_now(),
+        )
+
+    async def _unfilled_exit(
+        self, managed: ManagedPosition, order: Order, reason: str,
+    ) -> PositionManagementDecision:
+        managed.last_action = "exit_rejected"
+        detail = order.rejection_reason or "No fill; position remains open"
+        await self.repository.upsert_replay_position(managed, self.status.session_id)
+        await self._append_management_action(managed, "exit_rejected", f"{reason}: {detail}", order)
+        return PositionManagementDecision(
+            symbol=managed.symbol,
+            action="exit_rejected",
+            reason=detail,
+            order=order,
             timestamp=self.status.simulated_clock or utc_now(),
         )
 
@@ -876,11 +951,18 @@ class ReplayPracticeTrader:
             self.status.realized_pnl = account.realized_pnl
             self.status.unrealized_pnl = account.unrealized_pnl
             self.status.daily_pnl = account.day_pnl
-        self.status.state = ReplaySessionState.COMPLETED
+        self.status.state = ReplaySessionState.HALTED if self.positions else ReplaySessionState.COMPLETED
         self.status.stopped_at = utc_now()
-        self.status.last_action = "completed_replay_day"
+        self.status.last_action = "halted_unclosed_positions" if self.positions else "completed_replay_day"
+        if self.positions:
+            self._record_unclosed_positions()
         await self._save_status()
         self.latest_report = await self.generate_report()
+
+    def _record_unclosed_positions(self) -> None:
+        message = "Replay liquidation incomplete: positions remain open"
+        if message not in self.status.risk_events:
+            self.status.risk_events.append(message)
 
     def _configure_engines(
         self,

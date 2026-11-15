@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 
 import pytest
-
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
 from app.domain.enums import InformationStatus, SignalDirection
@@ -74,6 +73,7 @@ def add_outcomes(
     outcome_r: float,
     mfe_r: float,
     mae_r: float,
+    executed: bool = False,
 ) -> None:
     for _ in range(count):
         brain._record_discovery(
@@ -83,7 +83,7 @@ def add_outcomes(
             mfe_r=mfe_r,
             mae_r=mae_r,
             weight=1.0,
-            executed=False,
+            executed=executed,
         )
 
 
@@ -97,6 +97,7 @@ def test_profitable_deep_setup_promotes_to_champion() -> None:
         outcome_r=0.22,
         mfe_r=1.8,
         mae_r=-0.35,
+        executed=True,
     )
 
     profile = brain.profile_for("winner", "breakout")
@@ -106,6 +107,34 @@ def test_profitable_deep_setup_promotes_to_champion() -> None:
     assert profile.profit_factor > 1.2
     assert profile.partial_r < profile.runner_r
     assert 0.55 <= profile.stop_fraction_r <= 1.0
+
+
+@pytest.mark.parametrize(
+    ("executed_samples", "expected_state"),
+    [(0, "watch"), (2, "watch"), (3, "challenger"), (9, "challenger"), (10, "champion")],
+)
+def test_setup_promotion_requires_executed_evidence(
+    executed_samples: int, expected_state: str
+) -> None:
+    brain = DiscoveryAlphaBrain(Settings())
+    for executed, count in ((True, executed_samples), (False, 45 - executed_samples)):
+        add_outcomes(
+            brain,
+            fingerprint="mixed-evidence",
+            strategy="breakout",
+            count=count,
+            outcome_r=0.22,
+            mfe_r=1.8,
+            mae_r=-0.35,
+            executed=executed,
+        )
+
+    profile = brain.profile_for("mixed-evidence", "breakout")
+
+    assert profile.sample_size == 45
+    assert profile.executed_samples == executed_samples
+    assert profile.shadow_samples == 45 - executed_samples
+    assert profile.state == expected_state
 
 
 def test_mature_negative_setup_is_disabled() -> None:

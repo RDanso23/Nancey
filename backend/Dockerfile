@@ -5,6 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY pyproject.toml ./
+RUN python -m pip install --no-cache-dir --upgrade "pip>=26.2"
 RUN pip install --no-cache-dir -e ".[dev]"
 COPY app ./app
 COPY migrations ./migrations

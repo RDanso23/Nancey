@@ -2,6 +2,8 @@ import pytest
 from app.main import app
 from httpx import ASGITransport, AsyncClient
 
+pytestmark = pytest.mark.usefixtures("isolated_database")
+
 
 @pytest.mark.asyncio
 async def test_status_and_live_gate_api():

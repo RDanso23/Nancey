@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from types import MethodType
 from typing import Any
 
@@ -16,6 +18,76 @@ from app.services.alpha_profit_v4 import (
     build_v4_alpha_scanner,
 )
 from app.services.alpha_profit_v4_validation import AlphaProfitV4BlindValidationEngine
+
+
+class ValidationResetBlocked(RuntimeError):
+    """A new validation account must not discard an existing paper position."""
+
+    def __init__(self, symbols: list[str]) -> None:
+        super().__init__("Close remaining paper positions before resetting the validation account")
+        self.payload: dict[str, object] = {
+            "action": "paper_validation_blocked",
+            "reason": str(self),
+            "symbols": symbols,
+        }
+
+
+@asynccontextmanager
+async def paper_validation_reset(runtime: Any):
+    """Quiesce paper events and preserve any exposure while replacing a paper account.
+
+    Both ordinary and Alpha validation must use the same lock and lifecycle protocol.
+    A reset pauses the old account; liquidation remains an explicit operator action.
+    """
+    lock = getattr(runtime, "_paper_validation_reset_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        runtime._paper_validation_reset_lock = lock
+
+    async with lock:
+        brain = getattr(runtime, "realtime_brain", None)
+        restart_brain = bool(brain is not None and getattr(brain, "_running", False))
+        completed_or_blocked = False
+        try:
+            if brain is not None:
+                await brain.stop()
+                # Old-account alerts must not become new-account entry decisions.
+                while True:
+                    try:
+                        brain.queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    else:
+                        brain.queue.task_done()
+            await runtime.paper_session.shutdown()
+            broker_positions = await runtime.broker.get_positions()
+            symbols = sorted(
+                set(runtime.paper_session.positions)
+                | {position.symbol for position in broker_positions if position.qty != 0}
+            )
+            if symbols:
+                completed_or_blocked = True
+                raise ValidationResetBlocked(symbols)
+            yield
+            completed_or_blocked = True
+        except ValidationResetBlocked:
+            raise
+        except BaseException:
+            # A failed replacement must not leave a fresh autonomous loop running.
+            await runtime.paper_session.shutdown()
+            raise
+        finally:
+            if brain is not None:
+                brain.paper_session = runtime.paper_session
+                brain._original_tick = runtime.paper_session.tick
+                brain._tick_wrapper_installed = False
+                if restart_brain and completed_or_blocked:
+                    try:
+                        await brain.start()
+                    except BaseException:
+                        await brain.stop()
+                        await runtime.paper_session.shutdown()
+                        raise
 
 
 async def install_alpha_runtime(runtime: Any, settings: Settings) -> None:
@@ -131,7 +203,16 @@ async def start_alpha_paper_validation(
     starting_balance: float = 2000.0,
 ) -> dict[str, object]:
     """Keep Alpha Profit V4 active during real-time paper validation."""
-    await runtime.paper_session.stop(generate_report=False)
+    try:
+        async with paper_validation_reset(runtime):
+            return await _start_alpha_paper_validation(runtime, starting_balance)
+    except ValidationResetBlocked as exc:
+        return exc.payload
+
+
+async def _start_alpha_paper_validation(
+    runtime: Any, starting_balance: float
+) -> dict[str, object]:
     config = runtime.validation.config_freezer.freeze(
         starting_balance=starting_balance,
         deterministic_seed=42,

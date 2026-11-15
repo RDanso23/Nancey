@@ -1,5 +1,6 @@
 import asyncio
 from datetime import timedelta
+from math import isclose, isfinite
 
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.base import MarketDataProvider
@@ -39,6 +40,7 @@ class AutonomousPaperTrader:
         "Daily loss halt",
         "Startup reconciliation failed",
         "Autonomous loop failed closed",
+        "Incomplete liquidation",
     )
 
     def __init__(
@@ -67,30 +69,73 @@ class AutonomousPaperTrader:
         self.positions: dict[str, ManagedPosition] = {}
         self.journal_cache: dict[str, TradeJournalEntry] = {}
         self._task: asyncio.Task[None] | None = None
+        self._tick_lock = asyncio.Lock()
 
     async def reconcile_on_startup(self) -> None:
         latest = await self.repository.latest_session()
         restored_positions = await self.repository.open_positions()
         if latest:
-            self.status.session_id = latest.session_id
-            self.status.started_at = latest.started_at
-            self.status.starting_equity = latest.starting_equity
-            self.status.trades_today = latest.trades_today
+            self.status = latest.model_copy(deep=True)
+            self.status.loop_interval_seconds = self.settings.nancy_paper_loop_interval_seconds
             self.status.trades_remaining = max(
                 0, self.settings.nancy_max_trades_per_day - latest.trades_today
             )
-            self.status.realized_pnl = latest.realized_pnl
-            self.status.risk_events = latest.risk_events
-            self.status.state = PaperSessionState.STOPPED
+            # A process restart must never clear a daily-loss or reconciliation halt.
+            if self.status.state != PaperSessionState.HALTED:
+                self.status.state = PaperSessionState.STOPPED
             self.status.last_action = "reconciled"
 
         for managed in restored_positions:
-            if managed.qty <= 0 or managed.entry_price <= 0:
-                self.status.state = PaperSessionState.HALTED
-                self.status.risk_events.append("Startup reconciliation failed: invalid position state")
-                self.status.last_action = "halted_reconciliation_failure"
+            if any(not isfinite(value) or value <= 0 for value in (
+                managed.qty, managed.entry_price, managed.current_price,
+            )) or managed.symbol in self.positions:
+                self._reconciliation_failure("invalid or duplicate position state")
                 return
             self.positions[managed.symbol] = managed
+        if latest and latest.broker_state:
+            try:
+                snapshot = latest.broker_state
+                if not (
+                    isinstance(snapshot.get("account"), dict)
+                    and "cash" in snapshot["account"]
+                    and isinstance(snapshot.get("positions"), dict)
+                    and isinstance(snapshot.get("orders"), dict)
+                    and isinstance(snapshot.get("client_order_ids"), list)
+                ):
+                    raise ValueError("incomplete broker snapshot")
+                self.broker.restore_state(latest.broker_state)
+                if not isfinite(self.broker.account.cash) or self.broker.account.cash < 0:
+                    raise ValueError("invalid broker cash")
+                if not isfinite(self.broker.realized_pnl):
+                    raise ValueError("invalid realized P&L")
+                if set(self.broker.positions) != set(self.positions):
+                    raise ValueError("broker and managed position symbols differ")
+                for symbol, managed in self.positions.items():
+                    position = self.broker.positions[symbol]
+                    if not (
+                        isclose(position.qty, managed.qty, abs_tol=1e-6)
+                        and isclose(position.avg_entry_price, managed.entry_price, abs_tol=1e-6)
+                    ):
+                        raise ValueError("broker and managed position quantities or cost differ")
+            except (TypeError, ValueError, OverflowError) as exc:
+                self._reconciliation_failure(str(exc))
+                return
+            self.broker.starting_equity = latest.starting_equity
+        else:
+            # Older sessions saved positions without the broker ledger. Reconstruct
+            # conservative cash for display, but require review before resuming a
+            # nonempty legacy account because its order/idempotency ledger is lost.
+            realized = latest.realized_pnl if latest else 0.0
+            starting = latest.starting_equity if latest else self.broker.starting_equity
+            self.broker.realized_pnl = realized
+            self.broker.account.cash = starting + realized - sum(
+                item.qty * item.entry_price for item in self.positions.values()
+            )
+            self.broker.starting_equity = starting
+            self.broker.peak_equity = max(starting, starting + realized)
+            if self.positions or (latest and (latest.trades_today or realized)):
+                self._reconciliation_failure("legacy session has no complete broker snapshot")
+        for managed in self.positions.values():
             self.broker.positions[managed.symbol] = Position(
                 symbol=managed.symbol,
                 qty=managed.qty,
@@ -110,6 +155,11 @@ class AutonomousPaperTrader:
             )
         if self.settings.nancy_auto_start_paper_session and self.status.state != PaperSessionState.HALTED:
             await self.start()
+
+    def _reconciliation_failure(self, detail: str) -> None:
+        self.status.state = PaperSessionState.HALTED
+        self.status.risk_events.append(f"Startup reconciliation failed: {detail}")
+        self.status.last_action = "halted_reconciliation_failure"
 
     async def start(self) -> PaperSessionStatus:
         if self.status.state == PaperSessionState.HALTED:
@@ -135,6 +185,7 @@ class AutonomousPaperTrader:
         if self.status.state == PaperSessionState.RUNNING:
             self.status.state = PaperSessionState.PAUSED
             self.status.last_action = "paused"
+        await self._stop_loop()
         await self._save_status(await self.broker.get_account())
         return await self.get_status()
 
@@ -151,6 +202,8 @@ class AutonomousPaperTrader:
                 self.status.risk_events = [
                     event for event in self.status.risk_events if event != "User emergency halt"
                 ]
+            if not self.status.session_id:
+                return await self.start()
             if self._task is None or self._task.done():
                 self._task = asyncio.create_task(self._loop())
         elif self.status.state == PaperSessionState.HALTED:
@@ -159,25 +212,69 @@ class AutonomousPaperTrader:
         return await self.get_status()
 
     async def stop(self, generate_report: bool = True) -> EODReport | PaperSessionStatus:
-        self.status.state = PaperSessionState.STOPPED
+        self.status.state = PaperSessionState.HALTED
         self.status.stopped_at = utc_now()
-        self.status.last_action = "stopped"
+        self.status.last_action = "stopping"
+        pending = "Incomplete liquidation: end-of-session exits pending"
+        if self.positions and pending not in self.status.risk_events:
+            self.status.risk_events.append(pending)
+        await self._stop_loop()
+        await self._save_status(await self.broker.get_account())
         await self._exit_all_positions("end_of_session")
+        if self.positions:
+            self.status.last_action = "liquidation_incomplete"
+        else:
+            self.status.state = PaperSessionState.STOPPED
+            self.status.last_action = "stopped"
+            self.status.risk_events = [
+                event for event in self.status.risk_events
+                if not event.startswith("Incomplete liquidation")
+            ]
         account = await self.broker.get_account()
         await self._save_status(account)
+        if self.positions:
+            return await self.get_status()
         if generate_report and self.status.session_id:
             return await self.generate_eod_report()
         return await self.get_status()
+
+    async def shutdown(self) -> None:
+        """Persist the paper account and release the loop without liquidating it."""
+        if self.status.state == PaperSessionState.RUNNING:
+            self.status.state = PaperSessionState.PAUSED
+            self.status.last_action = "paused_for_shutdown"
+        await self._stop_loop()
+        await self._save_status(await self.broker.get_account())
+
+    async def _stop_loop(self) -> None:
+        # Finish any account mutation before cancelling the sleeping loop. This
+        # avoids a shutdown between an in-memory fill and its journal write.
+        async with self._tick_lock:
+            task, self._task = self._task, None
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
     async def emergency_halt(self, reason: str) -> PaperSessionStatus:
         self.status.state = PaperSessionState.HALTED
         self.status.risk_events.append(reason)
         self.status.last_action = "halted"
         await self.broker.cancel_all_orders()
+        # Risk evaluation can call this while holding the tick lock. The loop
+        # exits immediately after that tick; external halts can cancel sleep now.
+        if not self._tick_lock.locked():
+            await self._stop_loop()
         await self._save_status(await self.broker.get_account())
         return await self.get_status()
 
     async def tick(self) -> dict[str, object]:
+        async with self._tick_lock:
+            return await self._tick()
+
+    async def _tick(self) -> dict[str, object]:
         if self.status.state != PaperSessionState.RUNNING:
             return {"action": "skipped", "reason": f"paper session is {self.status.state}"}
         self.status.last_tick_at = utc_now()
@@ -280,6 +377,8 @@ class AutonomousPaperTrader:
                 await self.tick()
             except Exception as exc:  # noqa: BLE001 - fail closed on unexpected loop errors
                 await self.emergency_halt(f"Autonomous loop failed closed: {exc.__class__.__name__}")
+                return
+            if self.status.state != PaperSessionState.RUNNING:
                 return
             await asyncio.sleep(self.status.loop_interval_seconds)
 
@@ -416,6 +515,9 @@ class AutonomousPaperTrader:
             self.journal_cache[journal.id] = journal
             self.status.trades_today += 1
             self.status.nancy_state = NancyState.MANAGING
+            # Real-time events can enter outside the scheduled tick. Persist the
+            # broker ledger here rather than waiting for the next polling cycle.
+            await self._save_status(await self.broker.get_account())
             return {"action": "entered", "symbol": opportunity.symbol, "order": filled.model_dump(mode="json")}
 
         journal.decision = JournalDecision.REJECTED
@@ -429,6 +531,7 @@ class AutonomousPaperTrader:
         journal.rejection_reasons.append(filled.rejection_reason or "Paper order was not filled")
         journal.rejection_reason_codes.append(DecisionReasonCode.EXECUTION_REJECTED)
         await self.repository.append_journal(journal)
+        await self._save_status(await self.broker.get_account())
         return {"action": "rejected", "symbol": opportunity.symbol, "reasons": journal.rejection_reasons}
 
     async def _manage_positions(self) -> list[PositionManagementDecision]:
@@ -481,23 +584,7 @@ class AutonomousPaperTrader:
 
     async def _partial_profit(self, managed: ManagedPosition) -> PositionManagementDecision:
         qty = max(1, managed.qty // 2)
-        order = await self.broker.submit_order(
-            Order(symbol=managed.symbol, side=OrderSide.SELL, qty=qty, order_type=OrderType.MARKET)
-        )
-        managed.qty = max(0, managed.qty - order.filled_qty)
-        managed.partial_profit_taken = True
-        managed.stop_price = max(managed.stop_price, managed.entry_price)
-        managed.last_action = "partial_profit"
-        await self.repository.upsert_position(managed, self.status.session_id)
-        await self._append_management_action(managed, "partial_profit", "Target reached; took partial and moved stop toward breakeven", order)
-        return PositionManagementDecision(
-            symbol=managed.symbol,
-            action="partial_profit",
-            reason="Target reached; took partial and protected gains",
-            qty=order.filled_qty,
-            order=order,
-            price=order.filled_avg_price,
-        )
+        return await self._sell_position(managed, "partial_profit", min(qty, managed.qty))
 
     async def _pyramid(self, managed: ManagedPosition, reference_price: float) -> PositionManagementDecision:
         account = await self.broker.get_account()
@@ -519,11 +606,24 @@ class AutonomousPaperTrader:
         )
         if order.status not in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED}:
             return PositionManagementDecision(symbol=managed.symbol, action="pyramid_rejected", reason=order.rejection_reason or "No fill")
+        previous_qty = managed.qty
         managed.qty += order.filled_qty
+        managed.entry_price = (
+            managed.entry_price * previous_qty
+            + (order.filled_avg_price or reference_price) * order.filled_qty
+        ) / managed.qty
         managed.pyramid_count += 1
         managed.last_action = "pyramided_winner"
         await self.repository.upsert_position(managed, self.status.session_id)
+        journal = await self._load_journal(managed.journal_id)
+        if journal:
+            journal.quantity += order.filled_qty
+            journal.position_value = round(
+                journal.position_value + order.filled_qty * (order.filled_avg_price or reference_price),
+                2,
+            )
         await self._append_management_action(managed, "pyramided_winner", "Winner confirmed with relative volume; added within risk capacity", order)
+        await self._save_status(await self.broker.get_account())
         return PositionManagementDecision(
             symbol=managed.symbol,
             action="pyramided_winner",
@@ -534,29 +634,69 @@ class AutonomousPaperTrader:
         )
 
     async def _exit_position(self, managed: ManagedPosition, reason: str) -> PositionManagementDecision:
+        return await self._sell_position(managed, reason, managed.qty)
+
+    async def _sell_position(
+        self, managed: ManagedPosition, reason: str, qty: float,
+    ) -> PositionManagementDecision:
         order = await self.broker.submit_order(
-            Order(symbol=managed.symbol, side=OrderSide.SELL, qty=managed.qty, order_type=OrderType.MARKET)
+            Order(symbol=managed.symbol, side=OrderSide.SELL, qty=qty, order_type=OrderType.MARKET)
         )
+        if order.status not in {OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED} or order.filled_qty <= 0:
+            action = "partial_profit_rejected" if reason == "partial_profit" else "exit_rejected"
+            managed.last_action = action
+            await self.repository.upsert_position(managed, self.status.session_id)
+            await self._append_management_action(
+                managed, action, order.rejection_reason or "Paper sale was not filled", order,
+            )
+            await self._save_status(await self.broker.get_account())
+            return PositionManagementDecision(
+                symbol=managed.symbol, action=action,
+                reason=order.rejection_reason or "Paper sale was not filled", order=order,
+            )
+
         exit_price = order.filled_avg_price or managed.current_price
         realized = (exit_price - managed.entry_price) * order.filled_qty
+        managed.qty = max(0.0, round(managed.qty - order.filled_qty, 6))
         managed.current_price = exit_price
         managed.last_action = reason
+        closed = managed.qty <= 0
+        if reason == "partial_profit":
+            managed.partial_profit_taken = True
+            managed.stop_price = max(managed.stop_price, managed.entry_price)
+        action = "exit" if closed else "partial_profit" if reason == "partial_profit" else "exit_partial"
         journal = await self._load_journal(managed.journal_id)
         if journal:
-            journal.decision = JournalDecision.EXITED
-            journal.exit = {"reason": reason, "order": order.model_dump(mode="json"), "price": exit_price}
-            journal.realized_pnl = round(realized, 2)
-            journal.pnl_pct = round((exit_price - managed.entry_price) / managed.entry_price, 4)
+            journal.decision = JournalDecision.EXITED if closed else JournalDecision.MANAGED
+            journal.realized_pnl = round(journal.realized_pnl + realized, 2)
+            journal.pnl_pct = round(journal.realized_pnl / journal.position_value, 4) if journal.position_value else 0.0
+            if closed:
+                journal.exit = {
+                    "reason": reason, "order": order.model_dump(mode="json"), "price": exit_price,
+                    "timestamp": utc_now().isoformat(),
+                }
             journal.max_favorable_excursion = round(managed.max_favorable_excursion, 2)
             journal.max_adverse_excursion = round(managed.max_adverse_excursion, 2)
             journal.holding_time_seconds = (utc_now() - managed.opened_at).total_seconds()
-            journal.management_actions.append({"action": reason, "timestamp": utc_now().isoformat()})
+            management_action = {
+                "action": action, "reason": reason,
+                "realized_pnl": round(realized, 2), "timestamp": utc_now().isoformat(),
+            }
+            # The final fill lives in journal.exit. Include only intermediate
+            # fills here so performance accounting counts every order once.
+            if not closed:
+                management_action["order"] = order.model_dump(mode="json")
+            journal.management_actions.append(management_action)
             await self.repository.update_journal(journal)
-        await self.repository.close_position(managed)
-        self.positions.pop(managed.symbol, None)
+        if closed:
+            await self.repository.close_position(managed)
+            self.positions.pop(managed.symbol, None)
+        else:
+            await self.repository.upsert_position(managed, self.status.session_id)
+        await self._save_status(await self.broker.get_account())
         return PositionManagementDecision(
             symbol=managed.symbol,
-            action="exit",
+            action=action,
             reason=reason,
             qty=order.filled_qty,
             order=order,
@@ -657,6 +797,7 @@ class AutonomousPaperTrader:
         self.status.realized_pnl = account.realized_pnl
         self.status.unrealized_pnl = account.unrealized_pnl
         self.status.daily_pnl = account.day_pnl
+        self.status.broker_state = self.broker.snapshot_state()
         await self.repository.update_session(self.status, account.equity)
 
     def _market_status(self):

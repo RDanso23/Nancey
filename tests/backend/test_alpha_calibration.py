@@ -93,14 +93,37 @@ def test_calibrated_cold_start_rejects_barely_qualified_relative_strength() -> N
 
 
 def test_calibrated_cold_start_allows_strong_edge_without_raising_risk() -> None:
-    scanner = scanner_with_feature(relative_5m=0.003, relative_15m=0.006)
-    candidate = opportunity(score=88, execution_score=90, confirmations=4)
+    scanner = scanner_with_feature(
+        relative_5m=0.010,
+        relative_15m=0.015,
+        volume_accel=2.0,
+    )
+    candidate = opportunity(score=98, execution_score=96, confirmations=4)
 
     assert scanner._profit_quality_pass(candidate) is True
     assessment = scanner.alpha.last_assessments["NVDA"]
     assert assessment.allowed is True
     assert assessment.win_probability >= scanner.settings.nancy_alpha_calibrated_min_win_probability
     assert assessment.expected_value_r >= scanner.settings.nancy_alpha_calibrated_min_expected_value_r
+    assert candidate.stop == 98.0
+
+
+def test_unproven_setup_cannot_assume_the_full_runner_reward() -> None:
+    scanner = scanner_with_feature(relative_5m=0.003, relative_15m=0.006)
+    candidate = opportunity(score=88, execution_score=90, confirmations=4)
+
+    assert scanner._profit_quality_pass(candidate) is False
+    assessment = scanner.alpha.last_assessments["NVDA"]
+    assert assessment.reason == "calibrated net expected value below threshold"
+    assert assessment.expected_value_r < 0
+    # This candidate would pass with the old full-payoff assumption. Without executed
+    # evidence, the conservative cold-start reward must remain authoritative.
+    optimistic_ev = (
+        assessment.win_probability * scanner.settings.nancy_alpha_calibrated_effective_reward_r
+        - (1.0 - assessment.win_probability)
+        - assessment.transaction_cost_r
+    )
+    assert optimistic_ev >= scanner.settings.nancy_alpha_calibrated_min_expected_value_r
     assert candidate.stop == 98.0
 
 
