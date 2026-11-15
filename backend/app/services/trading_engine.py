@@ -1,3 +1,6 @@
+import asyncio
+from functools import wraps
+
 from app.adapters.broker.base import BrokerAdapter
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider, AlpacaFullMarketProvider
@@ -56,12 +59,22 @@ from app.services.replay_session import ReplayPracticeTrader
 from app.services.scanner import MarketScanner, build_default_scanner
 
 
+def _serialized_paper_control(method):
+    @wraps(method)
+    async def serialized(self, *args, **kwargs):
+        async with self._paper_validation_reset_lock:
+            return await method(self, *args, **kwargs)
+
+    return serialized
+
+
 class NancyRuntime:
     USER_HALT_BLOCKER = "User halted new trading"
     USER_REDUCED_RISK_BLOCKER = "User risk reduction active"
 
     def __init__(self, settings: Settings):
         self.settings = settings
+        self._paper_validation_reset_lock = asyncio.Lock()
         self.engine_state = EngineState.STARTING
         self.trading_mode = TradingMode(settings.nancy_trading_mode)
         self.market_data_mode = MarketDataMode(settings.nancy_market_data_mode)
@@ -105,6 +118,13 @@ class NancyRuntime:
         if isinstance(self.broker, PaperBroker):
             await self.paper_session.reconcile_on_startup()
         await self.replay_session.reconcile_on_startup()
+
+    async def shutdown(self) -> None:
+        """Persist session state and release background loops without placing orders."""
+        try:
+            await self.paper_session.shutdown()
+        finally:
+            await self.replay_session.shutdown()
 
     def _build_market_data(self, mode: MarketDataMode) -> MarketDataProvider:
         if mode == MarketDataMode.FULL_MARKET:
@@ -190,6 +210,7 @@ class NancyRuntime:
         plan = self.premarket.create_daily_plan(opportunities, regime)
         return plan.model_dump(mode="json")
 
+    @_serialized_paper_control
     async def run_paper_cycle(self) -> dict[str, object]:
         if self.engine_state in {EngineState.PAUSED, EngineState.HALTED}:
             return {"action": "skipped", "reason": f"Engine is {self.engine_state}"}
@@ -199,11 +220,13 @@ class NancyRuntime:
         self.trades_today = (await self.paper_session.get_status()).trades_today
         return result
 
+    @_serialized_paper_control
     async def pause(self) -> SystemStatus:
         self.engine_state = EngineState.PAUSED
         await self.paper_session.pause()
         return await self.status()
 
+    @_serialized_paper_control
     async def resume(self) -> SystemStatus:
         self.engine_state = EngineState.READY
         self.system_blockers = [
@@ -216,6 +239,7 @@ class NancyRuntime:
             self.engine_state = EngineState.HALTED
         return await self.status()
 
+    @_serialized_paper_control
     async def reduce_risk(self) -> dict[str, object]:
         if self.USER_REDUCED_RISK_BLOCKER not in self.system_blockers:
             self.system_blockers.append(self.USER_REDUCED_RISK_BLOCKER)
@@ -227,17 +251,24 @@ class NancyRuntime:
             "risk": snapshot.model_dump(mode="json"),
         }
 
+    @_serialized_paper_control
     async def emergency_stop(self, exit_positions: bool = False) -> dict[str, object]:
         self.engine_state = EngineState.HALTED
         if self.USER_HALT_BLOCKER not in self.system_blockers:
             self.system_blockers.append(self.USER_HALT_BLOCKER)
-        await self.broker.cancel_all_orders()
+        await self.paper_session.pause()
         await self.paper_session.emergency_halt("User emergency halt")
-        closed = await self.broker.close_all_positions() if exit_positions else []
+        before = {order.id for order in await self.broker.get_orders()}
+        if exit_positions:
+            async with self.paper_session._tick_lock:
+                await self.paper_session._exit_all_positions("emergency_stop")
+                await self.paper_session._save_status(await self.broker.get_account())
+        closed = [order for order in await self.broker.get_orders() if order.id not in before]
         return {
             "state": self.engine_state,
             "entry_orders_canceled": True,
             "positions_closed": [order.model_dump(mode="json") for order in closed],
+            "open_positions_remaining": [position.symbol for position in await self.broker.get_positions()],
         }
 
     async def activate_full_market(self) -> DataCapability:
@@ -265,7 +296,7 @@ class NancyRuntime:
         health = await self.health_checks()
         checks = [
             HealthCheck(name="valid_live_broker_credentials", ok=self.settings.is_live_configured, detail="Separate live credentials configured" if self.settings.is_live_configured else "Missing live credentials"),
-            HealthCheck(name="user_authentication", ok=True, detail="Session architecture present; production IdP/passkey integration required"),
+            HealthCheck(name="user_authentication", ok=False, detail="Production IdP/passkey integration required before live trading"),
             HealthCheck(name="risk_limits", ok=True, detail="Hard risk limits configured"),
             HealthCheck(name="system_health", ok=all(item.ok for item in health), detail="Health checks completed"),
             HealthCheck(name="broker_reconciliation", ok=False, detail="Live reconciliation not run in development"),
@@ -282,10 +313,12 @@ class NancyRuntime:
         bars = await self.market_data.get_bars("SPY", limit=90)
         return self.backtester.run_momentum_sample(bars)
 
+    @_serialized_paper_control
     async def start_paper_session(self) -> PaperSessionStatus:
         self.engine_state = EngineState.READY
         return await self.paper_session.start()
 
+    @_serialized_paper_control
     async def stop_paper_session(self, generate_report: bool = True) -> EODReport | PaperSessionStatus:
         return await self.paper_session.stop(generate_report)
 
@@ -296,6 +329,7 @@ class NancyRuntime:
         status.nancy_state = await self.nancy_state()
         return status
 
+    @_serialized_paper_control
     async def paper_session_tick(self) -> dict[str, object]:
         return await self.paper_session.tick()
 
@@ -392,7 +426,15 @@ class NancyRuntime:
         return await self.validation.live_readiness()
 
     async def start_paper_validation(self, starting_balance: float = 2000.0) -> dict[str, object]:
-        await self.paper_session.stop(generate_report=False)
+        from app.services.alpha_runtime import ValidationResetBlocked, paper_validation_reset
+
+        try:
+            async with paper_validation_reset(self):
+                return await self._start_paper_validation(starting_balance)
+        except ValidationResetBlocked as exc:
+            return exc.payload
+
+    async def _start_paper_validation(self, starting_balance: float) -> dict[str, object]:
         config = self.validation.config_freezer.freeze(
             starting_balance=starting_balance,
             deterministic_seed=42,

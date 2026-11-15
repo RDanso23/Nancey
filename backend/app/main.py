@@ -1,10 +1,11 @@
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import structlog
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
+from app.api.auth import require_api_access
 from app.api.routes import router
 from app.config import get_settings
 from app.persistence.database import engine
@@ -19,46 +20,48 @@ logger = structlog.get_logger()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
+    async with AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(engine.dispose)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
 
-    runtime = get_runtime(settings)
-    await install_alpha_runtime(runtime, settings)
-    await runtime.initialize()
+        runtime = get_runtime(settings)
+        cleanup.push_async_callback(runtime.shutdown)
+        await install_alpha_runtime(runtime, settings)
+        await runtime.initialize()
 
-    realtime_brain: AlphaRealtimeEventBrain | None = None
-    if isinstance(runtime.market_data, AlpacaBasicProvider):
-        realtime_brain = AlphaRealtimeEventBrain(
-            settings=settings,
-            market_data=runtime.market_data,
-            paper_session=runtime.paper_session,
-            alpha=runtime.alpha,
-        )
-        await realtime_brain.start()
+        realtime_brain: AlphaRealtimeEventBrain | None = None
+        if isinstance(runtime.market_data, AlpacaBasicProvider):
+            realtime_brain = AlphaRealtimeEventBrain(
+                settings=settings,
+                market_data=runtime.market_data,
+                paper_session=runtime.paper_session,
+                alpha=runtime.alpha,
+            )
+            cleanup.push_async_callback(realtime_brain.stop)
+            await realtime_brain.start()
 
-    after_hours_lab = getattr(runtime, "after_hours_lab", None)
-    if after_hours_lab is not None:
-        await after_hours_lab.start()
-
-    app.state.realtime_brain = realtime_brain
-    app.state.after_hours_lab = after_hours_lab
-    logger.info(
-        "nancy_runtime_started",
-        mode=runtime.trading_mode,
-        market_data=runtime.market_data_mode,
-        alpha_brain=True,
-        alpha_model="alpha-profit-v4",
-        realtime_event_brain=bool(realtime_brain and realtime_brain.active),
-        after_hours_lab=bool(after_hours_lab and after_hours_lab.status().get("active")),
-    )
-    try:
-        yield
-    finally:
+        after_hours_lab = getattr(runtime, "after_hours_lab", None)
         if after_hours_lab is not None:
-            await after_hours_lab.stop()
-        if realtime_brain is not None:
-            await realtime_brain.stop()
-        logger.info("nancy_runtime_stopped")
+            cleanup.push_async_callback(after_hours_lab.stop)
+            await after_hours_lab.start()
+
+        runtime.realtime_brain = realtime_brain
+        app.state.realtime_brain = realtime_brain
+        app.state.after_hours_lab = after_hours_lab
+        logger.info(
+            "nancy_runtime_started",
+            mode=runtime.trading_mode,
+            market_data=runtime.market_data_mode,
+            alpha_brain=True,
+            alpha_model="alpha-profit-v4",
+            realtime_event_brain=bool(realtime_brain and realtime_brain.active),
+            after_hours_lab=bool(after_hours_lab and after_hours_lab.status().get("active")),
+        )
+        try:
+            yield
+        finally:
+            logger.info("nancy_runtime_stopping")
 
 
 app = FastAPI(
@@ -66,10 +69,11 @@ app = FastAPI(
     description="Adaptive AI trading platform API. Defaults to paper trading and basic data.",
     version="0.3.0-alpha-profit-v4",
     lifespan=lifespan,
+    dependencies=[Depends(require_api_access)],
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=get_settings().nancy_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

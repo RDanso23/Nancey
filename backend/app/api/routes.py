@@ -1,5 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
 from app.domain.schemas import (
@@ -51,13 +51,15 @@ class StopReplaySessionRequest(BaseModel):
 
 
 class StartPaperValidationRequest(BaseModel):
-    starting_balance: float = 2000.0
+    starting_balance: float = Field(default=2000.0, gt=0, allow_inf_nan=False)
 
 
 @router.get("/health")
-async def health(runtime: NancyRuntime = Depends(runtime_dep)) -> dict[str, object]:
+async def health(response: Response, runtime: NancyRuntime = Depends(runtime_dep)) -> dict[str, bool]:
     checks = await runtime.health_checks()
-    return {"ok": all(check.ok for check in checks), "checks": [check.model_dump(mode="json") for check in checks]}
+    ready = all(check.ok for check in checks)
+    response.status_code = 200 if ready else 503
+    return {"ok": ready}
 
 
 @router.get("/api/status", response_model=SystemStatus)

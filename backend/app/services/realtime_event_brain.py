@@ -82,16 +82,21 @@ class RealtimeEventBrain:
 
     async def stop(self) -> None:
         self._running = False
-        tasks = [task for task in (self._stream_task, self._event_task) if task is not None]
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        self._stream_task = None
-        self._event_task = None
-        if self._tick_wrapper_installed:
-            self.paper_session.tick = self._original_tick  # type: ignore[method-assign]
-            self._tick_wrapper_installed = False
+        stream_task, self._stream_task = self._stream_task, None
+        if stream_task is not None:
+            stream_task.cancel()
+            await asyncio.gather(stream_task, return_exceptions=True)
+        # A decision can be between its in-memory broker fill and journal write.
+        # Let that mutation finish before cancelling the evaluator or unwrapping ticks.
+        # Scheduled paper ticks share this gate and must not be cancelled here.
+        async with self._tick_lock:
+            event_task, self._event_task = self._event_task, None
+            if event_task is not None:
+                event_task.cancel()
+                await asyncio.gather(event_task, return_exceptions=True)
+            if self._tick_wrapper_installed:
+                self.paper_session.tick = self._original_tick  # type: ignore[method-assign]
+                self._tick_wrapper_installed = False
 
     def status(self) -> dict[str, Any]:
         return {
@@ -306,10 +311,13 @@ class RealtimeEventBrain:
         while self._running:
             event = await self.queue.get()
             try:
-                status = await self.paper_session.get_status()
-                if status.state == PaperSessionState.RUNNING and status.market_session.orders_allowed:
-                    logger.info("nancy_realtime_trigger", **event)
-                    await self.paper_session.tick()
+                async with self._tick_lock:
+                    if not self._running:
+                        continue
+                    status = await self.paper_session.get_status()
+                    if status.state == PaperSessionState.RUNNING and status.market_session.orders_allowed:
+                        logger.info("nancy_realtime_trigger", **event)
+                        await self._original_tick()
             finally:
                 self.queue.task_done()
 

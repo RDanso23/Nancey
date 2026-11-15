@@ -1,6 +1,9 @@
 import pytest
-from app.main import app
 from httpx import ASGITransport, AsyncClient
+
+from app.main import app
+
+pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
 @pytest.mark.asyncio

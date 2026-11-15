@@ -29,8 +29,7 @@ import type { LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { classForValidationStatus, parsePositiveIntegerOrNull } from "./validationLab";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+import { api, ApiError, ConnectionChangedError, setOperatorToken } from "./apiClient";
 
 type DataCapability = {
   mode: "basic" | "full_market";
@@ -718,17 +717,6 @@ const navItems: Array<{ label: string; icon: LucideIcon; target: string }> = [
   { label: "Settings", icon: SlidersHorizontal, target: "settings" }
 ];
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) }
-  });
-  if (!response.ok) {
-    throw new Error(`${response.status} ${response.statusText}`);
-  }
-  return response.json() as Promise<T>;
-}
-
 function money(value: number | undefined) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value ?? 0);
 }
@@ -899,7 +887,11 @@ function describeAction(label: string, result: unknown): ActionNotice {
 
 export default function Home() {
   const [data, setData] = useState<DashboardData>(emptyData);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyAction, setBusy] = useState<string | null>(null);
+  const [connectionRequired, setConnectionRequired] = useState(false);
+  const [operatorToken, setTokenInput] = useState("");
+  const [authenticated, setAuthenticated] = useState(false);
+  const busy = connectionRequired ? "connection required" : busyAction;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -919,8 +911,9 @@ export default function Home() {
 
   const refresh = useCallback(async () => {
     setError(null);
+    // Verify the connection before requesting the rest of the dashboard.
+    const status = await api<SystemStatus>("/api/status");
     const [
-      status,
       account,
       risk,
       scannerSnapshot,
@@ -943,7 +936,6 @@ export default function Home() {
       liveReadiness
     ] =
       await Promise.all([
-        api<SystemStatus>("/api/status"),
         api<Account>("/api/account"),
         api<Risk>("/api/risk"),
         api<ScannerSnapshot>("/api/scanner/snapshot?limit=60"),
@@ -992,11 +984,51 @@ export default function Home() {
     setLastUpdated(new Date());
   }, []);
 
+  const reportError = useCallback((err: unknown) => {
+    if (err instanceof ConnectionChangedError) return;
+    setError(err instanceof Error ? err.message : "Nancy's API is unavailable.");
+    if (err instanceof ApiError && err.status === 401) {
+      setOperatorToken(null);
+      setAuthenticated(false);
+      setConnectionRequired(true);
+      setData(emptyData);
+      setLastUpdated(null);
+    }
+  }, []);
+
   useEffect(() => {
-    refresh().catch((err: Error) => setError(err.message));
-    const id = window.setInterval(() => refresh().catch(() => undefined), 30000);
+    if (connectionRequired) return;
+    refresh().catch(reportError);
+    const id = window.setInterval(() => refresh().catch(reportError), 30000);
     return () => window.clearInterval(id);
-  }, [refresh]);
+  }, [refresh, reportError, connectionRequired]);
+
+  async function connect() {
+    setBusy("connect");
+    setOperatorToken(operatorToken);
+    setTokenInput("");
+    try {
+      await refresh();
+      setAuthenticated(true);
+      setConnectionRequired(false);
+      setNotice({ tone: "success", message: "Connected to Nancy's protected API." });
+    } catch (err) {
+      setOperatorToken(null);
+      reportError(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function disconnect() {
+    setOperatorToken(null);
+    setAuthenticated(false);
+    setConnectionRequired(true);
+    setData(emptyData);
+    setLastUpdated(null);
+    setNotice(null);
+    setError(null);
+  }
 
   const top = data.opportunities[0];
   const selectedOpportunity =
@@ -1061,7 +1093,7 @@ export default function Home() {
       await refresh();
       setNotice(describeAction(label, result));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Action failed");
+      reportError(err);
     } finally {
       setBusy(null);
     }
@@ -1116,6 +1148,22 @@ export default function Home() {
             </span>
           </div>
         </header>
+
+        <section className="connection-panel" aria-label="API connection">
+          <div>
+            <strong>{authenticated ? "Operator connected" : connectionRequired ? "Operator connection required" : "API connection"}</strong>
+            <p>{authenticated ? "The token is held in memory until you disconnect or reload." : "If your backend requires a token, enter it here. It is never saved in browser storage."}</p>
+          </div>
+          {authenticated ? (
+            <button onClick={disconnect} disabled={!!busyAction}>Disconnect</button>
+          ) : (
+            <form onSubmit={(event) => { event.preventDefault(); void connect(); }}>
+              <label htmlFor="operator-token">Operator API token</label>
+              <input id="operator-token" type="password" autoComplete="off" value={operatorToken} onChange={(event) => setTokenInput(event.target.value)} />
+              <button type="submit" disabled={!!busyAction || !operatorToken.trim()}>{busyAction === "connect" ? "Connecting" : "Connect"}</button>
+            </form>
+          )}
+        </section>
 
         <section className="control-strip" aria-label="Trading controls">
           <button

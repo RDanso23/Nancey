@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 import pytest
+
 from app.adapters.broker.paper import PaperBroker
 from app.domain.enums import OrderSide, OrderStatus, OrderType
 from app.domain.schemas import Order, Quote, utc_now

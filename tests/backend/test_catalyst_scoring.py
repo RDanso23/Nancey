@@ -2,7 +2,13 @@ from datetime import UTC, datetime
 
 from app.domain.enums import InformationStatus, SignalDirection
 from app.domain.provenance import InformationProvenanceEngine
-from app.domain.schemas import ChartSignal, InformationProvenance, Quote, StrategySignal, TrendScore
+from app.domain.schemas import (
+    ChartSignal,
+    InformationProvenance,
+    Quote,
+    StrategySignal,
+    TrendScore,
+)
 from app.domain.scoring import OpportunityScorer
 
 

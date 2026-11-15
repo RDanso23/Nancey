@@ -45,6 +45,7 @@ The scanner now aggregates raw strategy detections into one composite opportunit
 cp .env.example .env
 python3 -m venv .venv
 source .venv/bin/activate
+python -m pip install --upgrade "pip>=26.2"
 pip install -e "backend[dev]"
 cd frontend
 npm install
@@ -353,7 +354,38 @@ Analytics intentionally marks statistics as insufficient when sample size is too
 
 ## Phone/PWA Use
 
+The dashboard now uses its own `/api` endpoint, so a phone or remote browser does not try to
+connect to its own `localhost`. The Next.js server forwards requests to `API_BASE_URL`
+(default `http://127.0.0.1:8000`; Docker uses `http://backend:8000`). This setting is read
+at runtime. An explicit `NEXT_PUBLIC_API_BASE_URL` still supports a separate API deployment.
+
+For an authenticated deployment, generate a random operator token with
+`python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` and store it as
+`NANCY_API_TOKEN` in your private backend environment or `.env`. Production
+(`NANCY_ENV=production`) refuses to start without a token of at least 32 characters.
+Enter that token in the dashboard's **Connect** control. It stays in browser memory and
+is forgotten on disconnect or reload. The frontend forwards the caller's token; it does
+not embed a privileged token in its bundle or supply one to anonymous visitors.
+
+Docker loads `.env` when present and binds all published ports to loopback. Put an HTTPS
+reverse proxy in front of the frontend for phone/remote access. Keep PostgreSQL, Redis,
+and the backend private. If browsers access a separate backend origin directly, configure
+`NANCY_CORS_ORIGINS` as a JSON list of the exact frontend origins. The default local
+development setup may omit the token. See [security configuration](docs/SECURITY.md).
+
 On iPhone or iPad, open the frontend URL in Safari and choose Share -> Add to Home Screen. On desktop Chrome or Edge, use the install icon in the address bar. Nancy continues running in the backend; the installed app is a dashboard/control surface.
+
+## Session Recovery
+
+Paper sessions persist the full simulated broker account, order IDs, positions and P&L.
+Shutdown pauses and saves active sessions without submitting liquidation orders. Rejected
+and partial exit fills retain their remaining positions; an incomplete liquidation halts
+the session for review. Replay and paper-validation resets refuse to discard open exposure.
+
+Older paper sessions without a complete broker snapshot halt for reconciliation instead
+of creating fresh buying power. Preserve a database backup when upgrading. Close remaining
+paper positions explicitly before starting a new paper-validation account. A failed reset
+leaves the old account intact and paused.
 
 ## Activate Full Market Later
 
@@ -377,8 +409,8 @@ The initial backtester includes losers and calculates P&L, win rate, expectancy,
 
 ```bash
 source .venv/bin/activate
-PYTHONPATH=backend pytest tests/backend
-ruff check backend/app tests/backend
+PYTHONPATH=backend pytest -c backend/pyproject.toml tests/backend
+ruff check --config backend/pyproject.toml backend/app tests/backend
 pip check
 pip-audit
 cd frontend

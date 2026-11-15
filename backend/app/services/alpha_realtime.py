@@ -53,6 +53,7 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
         return True
 
     async def stop(self) -> None:
+        self._running = False
         extra = [task for task in (self._news_task, self._sec_task) if task is not None]
         for task in extra:
             task.cancel()
@@ -131,7 +132,7 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
                 await self._evaluate_event(event)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - one event must not kill the event brain
+            except Exception as exc:
                 decision = self._decision_payload(
                     event,
                     action="rejected",
@@ -144,40 +145,17 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
 
     async def _evaluate_event(self, event: dict[str, Any]) -> dict[str, Any]:
         symbol = str(event.get("symbol") or "").strip().upper()
-        status = await self.paper_session.get_status()
-        if status.state != PaperSessionState.RUNNING:
-            decision = self._decision_payload(
-                event,
-                action="rejected",
-                reasons=[f"Paper session is {status.state.value}"],
-            )
-            return self._finish_event_decision(decision)
-        if not status.market_session.orders_allowed:
-            decision = self._decision_payload(
-                event,
-                action="rejected",
-                reasons=["Market session does not allow orders"],
-            )
-            return self._finish_event_decision(decision)
         if not symbol:
             decision = self._decision_payload(event, action="rejected", reasons=["Symbol missing"])
             return self._finish_event_decision(decision)
-        if self.paper_session.status.trades_today >= self.settings.nancy_max_trades_per_day:
-            decision = self._decision_payload(
-                event,
-                action="rejected",
-                reasons=["Maximum trades/day reached"],
-            )
-            return self._finish_event_decision(decision)
-        if symbol in self.paper_session.positions:
-            decision = self._decision_payload(
-                event,
-                action="rejected",
-                reasons=["Existing open position already covers symbol"],
-            )
-            return self._finish_event_decision(decision)
 
-        async with self._tick_lock:
+        # Use the same lock order as scheduled ticks: event gate, then paper mutation
+        # gate. Paper pause/halt/shutdown must wait for a fill and its journal write.
+        async with self._tick_lock, self.paper_session._tick_lock:
+            blocker = await self._entry_blocker(symbol)
+            if blocker:
+                decision = self._decision_payload(event, action="rejected", reasons=[blocker])
+                return self._finish_event_decision(decision)
             account = await self.paper_session.broker.get_account()
             positions = await self.paper_session.broker.get_positions()
             risk_snapshot = self.paper_session.risk.snapshot(
@@ -186,9 +164,9 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
                 self.paper_session.status.trades_today,
             )
             scanner = self.paper_session.scanner
-            raw = await scanner._analyze_symbol(symbol, risk_snapshot.score)  # noqa: SLF001
+            raw = await scanner._analyze_symbol(symbol, risk_snapshot.score)
             composites, _ = scanner.composite_engine.aggregate(raw)
-            composites = [item for item in composites if scanner._profit_quality_pass(item)]  # noqa: SLF001
+            composites = [item for item in composites if scanner._profit_quality_pass(item)]
             composites.sort(key=lambda item: item.score, reverse=True)
 
             if not composites:
@@ -203,7 +181,11 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
 
             rejection_reasons: list[str] = []
             for opportunity in composites:
-                result = await self.paper_session._consider_entry(opportunity)  # noqa: SLF001
+                blocker = await self._entry_blocker(symbol)
+                if blocker:
+                    decision = self._decision_payload(event, action="rejected", reasons=[blocker])
+                    return self._finish_event_decision(decision)
+                result = await self.paper_session._consider_entry(opportunity)
                 decision = self._decision_payload(
                     event,
                     action=str(result.get("action") or "rejected"),
@@ -237,6 +219,21 @@ class AlphaRealtimeEventBrain(RealtimeEventBrain):
                 },
             )
             return self._finish_event_decision(decision)
+
+    async def _entry_blocker(self, symbol: str) -> str | None:
+        """Read mutable session guards only while the portfolio gates are held."""
+        if not self._running:
+            return "Realtime event brain is inactive"
+        status = await self.paper_session.get_status()
+        if status.state != PaperSessionState.RUNNING:
+            return f"Paper session is {status.state.value}"
+        if not status.market_session.orders_allowed:
+            return "Market session does not allow orders"
+        if status.trades_today >= self.settings.nancy_max_trades_per_day:
+            return "Maximum trades/day reached"
+        if symbol in self.paper_session.positions:
+            return "Existing open position already covers symbol"
+        return None
 
     def _decision_payload(
         self,
