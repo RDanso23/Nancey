@@ -1,6 +1,7 @@
 import asyncio
 
 import pytest
+
 from app.adapters.broker.paper import PaperBroker
 from app.adapters.market_data.alpaca import AlpacaBasicProvider
 from app.config import Settings
@@ -245,9 +246,10 @@ async def funded_position(engine, repository, qty=5):
 
 @pytest.mark.asyncio
 async def test_restart_restores_complete_paper_account_through_database(tmp_path, monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
     from app.persistence import journal as journal_module
     from app.persistence.models import Base
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     database = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'restart.db'}")
     monkeypatch.setattr(journal_module, "SessionLocal", async_sessionmaker(database, expire_on_commit=False))

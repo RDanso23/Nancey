@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 import pytest_asyncio
+
 from app.config import Settings
 from app.domain.enums import OrderSide, OrderStatus, OrderType, PaperSessionState
 from app.domain.schemas import ManagedPosition, Order, Quote

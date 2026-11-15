@@ -410,7 +410,7 @@ The initial backtester includes losers and calculates P&L, win rate, expectancy,
 ```bash
 source .venv/bin/activate
 PYTHONPATH=backend pytest -c backend/pyproject.toml tests/backend
-ruff check backend/app tests/backend
+ruff check --config backend/pyproject.toml backend/app tests/backend
 pip check
 pip-audit
 cd frontend

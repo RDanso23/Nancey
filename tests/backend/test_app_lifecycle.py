@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+
 from app import main
 from app.config import Settings
 from app.domain.enums import JournalDecision, OrderSide, OrderType, PaperSessionState

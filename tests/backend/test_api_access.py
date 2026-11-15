@@ -1,11 +1,12 @@
 import pytest
+from fastapi.routing import APIRoute
+from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
+
 from app.api.routes import router, runtime_dep
 from app.config import Settings, get_settings
 from app.domain.schemas import HealthCheck
 from app.main import app
-from fastapi.routing import APIRoute
-from httpx import ASGITransport, AsyncClient
-from pydantic import ValidationError
 
 OPERATOR_TOKEN = "test-operator-8dde60c72cde9156f291f6f056e23447"
 PROTECTED_ROUTES = [

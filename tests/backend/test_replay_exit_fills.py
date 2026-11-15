@@ -2,6 +2,13 @@ import asyncio
 from datetime import date
 
 import pytest
+from test_replay_practice import (
+    FakeReplayRepository,
+    FakeScanner,
+    build_engine,
+    opportunity,
+)
+
 from app.domain.enums import JournalDecision, OrderSide, OrderType, ReplaySessionState
 from app.domain.performance import completed_trade_ledger
 from app.domain.schemas import (
@@ -10,12 +17,6 @@ from app.domain.schemas import (
     Quote,
     ReplayPracticeConfig,
     TradeJournalEntry,
-)
-from test_replay_practice import (
-    FakeReplayRepository,
-    FakeScanner,
-    build_engine,
-    opportunity,
 )
 
 
