@@ -1,0 +1,35 @@
+{
+  "observed_from": "GitHub Actions job log",
+  "run_url": "https://github.com/RDanso23/Nancey/actions/runs/49634016701",
+  "job_id": 152862629473,
+  "source_commit": "c711f259bbed86151d14a5f1c089c3771ff2eda3",
+  "probe_result": {
+    "status": "failed_no_authentic_data",
+    "provider": "alpaca",
+    "feed": "iex",
+    "run": {
+      "cycles": 1,
+      "timestamped_observations_seen": 0,
+      "new_observations": 0,
+      "duplicate_observations": 0,
+      "invalid_timestamps": 0,
+      "invalid_payloads": 0,
+      "authenticated_snapshot_responses": 0
+    },
+    "database": {
+      "observations": 0,
+      "fresh_observations": 0,
+      "stale_observations": 0,
+      "first_source_timestamp": null,
+      "last_source_timestamp": null,
+      "by_status": {}
+    },
+    "errors": {
+      "http_401": 2,
+      "authentication_failed": 1
+    }
+  },
+  "paper_engine_started": false,
+  "longer_collection_started": false,
+  "required_action": "Replace rejected Alpaca paper credentials in repository Actions secrets, then retry."
+}
