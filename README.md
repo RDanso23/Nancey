@@ -94,6 +94,10 @@ curl -X POST http://localhost:8000/api/paper-session/stop \
   -d '{"generate_report": true}'
 ```
 
+## Real market experience
+
+Use Nancy Today Paper Trading with strict authenticated data collection to gather timestamped Alpaca IEX observations and paper decisions. It refuses demo fallback, archives a deduplicated SQLite dataset, and restores observations on the next same-branch run. See [real market collection](docs/REAL_MARKET_EXPERIENCE.md). Missing actual liquidity evidence can block paper trades; collection is not proof of trading returns.
+
 ## Replay Practice Mode
 
 Replay Practice is a separate historical simulation mode:

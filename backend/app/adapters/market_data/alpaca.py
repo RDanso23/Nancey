@@ -1,6 +1,6 @@
 from collections import deque
 from datetime import UTC, datetime, timedelta
-from math import sin
+from math import isfinite, sin
 
 import httpx
 
@@ -23,14 +23,28 @@ DEFAULT_SYMBOLS = [
 ]
 
 
+class RealMarketDataUnavailable(RuntimeError):
+    """Real-feed collection failed; callers must not replace evidence with demo data."""
+
+
 class AlpacaBasicProvider(MarketDataProvider):
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
+        self._transport = transport
         self._realtime_quotes: dict[str, Quote] = {}
         self._realtime_bars: dict[str, deque[Bar]] = {}
 
+    @property
+    def require_real_data(self) -> bool:
+        return self.settings.nancy_require_real_market_data
+
+    def _unavailable(self, reason: str) -> RealMarketDataUnavailable:
+        return RealMarketDataUnavailable(f"Real market data required: {reason}; demo fallback disabled")
+
     def _headers(self) -> dict[str, str] | None:
         if not self.settings.alpaca_paper_api_key or not self.settings.alpaca_paper_secret_key:
+            if self.require_real_data:
+                raise self._unavailable("Alpaca paper market-data credentials missing")
             return None
         return {
             "APCA-API-KEY-ID": self.settings.alpaca_paper_api_key.get_secret_value(),
@@ -43,6 +57,15 @@ class AlpacaBasicProvider(MarketDataProvider):
         return f"wss://stream.data.alpaca.markets/v2/{feed}"
 
     async def capability(self) -> DataCapability:
+        if self.require_real_data:
+            return DataCapability(
+                mode=MarketDataMode.BASIC,
+                status_label="Configured" if self.settings.is_paper_configured else "Unavailable",
+                message=(
+                    "Strict real-feed mode; demo fallback disabled. Credentials alone do not "
+                    "verify authentication, an active stream, or fresh observations."
+                ),
+            )
         realtime = self.settings.nancy_realtime_event_brain_enabled and self.settings.is_paper_configured
         return DataCapability(
             mode=MarketDataMode.BASIC,
@@ -61,25 +84,39 @@ class AlpacaBasicProvider(MarketDataProvider):
         return DEFAULT_SYMBOLS
 
     def update_realtime_quote(self, quote: Quote) -> None:
+        if self.require_real_data:
+            self._validate_quote(quote)
         self._realtime_quotes[quote.symbol] = quote
 
     def realtime_quote_snapshot(self, symbol: str) -> Quote | None:
         return self._realtime_quotes.get(symbol)
 
     def update_realtime_trade(self, symbol: str, price: float, size: int, timestamp: datetime) -> None:
+        if self.require_real_data:
+            self._validate_timestamp(timestamp)
+            if not isfinite(price) or price <= 0 or size < 0:
+                raise self._unavailable("invalid trade price or size")
         quote = self._realtime_quotes.get(symbol)
         if quote is None or price <= 0:
             return
         quote.last = price
         quote.volume = max(quote.volume + max(size, 0), quote.volume)
-        quote.timestamp = timestamp
+        # A new trade does not refresh the bid/ask source time. Re-stamping an
+        # old quote would let paper fills bypass the existing stale-quote gate.
+        if not self.require_real_data:
+            quote.timestamp = timestamp
 
     def seed_realtime_bars(self, symbol: str, bars: list[Bar]) -> None:
+        if self.require_real_data:
+            for bar in bars:
+                self._validate_bar(bar)
         bucket = deque(maxlen=240)
         bucket.extend(bars[-240:])
         self._realtime_bars[symbol] = bucket
 
     def append_realtime_bar(self, bar: Bar) -> None:
+        if self.require_real_data:
+            self._validate_bar(bar)
         bucket = self._realtime_bars.setdefault(bar.symbol, deque(maxlen=240))
         if bucket and bucket[-1].timestamp == bar.timestamp:
             bucket[-1] = bar
@@ -96,6 +133,8 @@ class AlpacaBasicProvider(MarketDataProvider):
         quote = self._realtime_quotes.get(symbol)
         if quote is None:
             return None
+        if self.require_real_data:
+            self._validate_quote(quote)
         age = (datetime.now(tz=UTC) - quote.timestamp.astimezone(UTC)).total_seconds()
         if age > self.settings.nancy_paper_stale_quote_seconds:
             return None
@@ -121,6 +160,7 @@ class AlpacaBasicProvider(MarketDataProvider):
                 async with httpx.AsyncClient(
                     base_url=self.settings.alpaca_market_data_base_url,
                     timeout=8,
+                    transport=self._transport,
                 ) as client:
                     response = await client.get(
                         "/v2/stocks/quotes/latest",
@@ -142,17 +182,24 @@ class AlpacaBasicProvider(MarketDataProvider):
                             bid=bid,
                             ask=ask,
                             last=round((bid + ask) / 2, 4),
-                            volume=250_000,
-                            avg_volume=500_000,
+                            # Latest quote messages do not contain daily/average volume.
+                            volume=0 if self.require_real_data else 250_000,
+                            avg_volume=0 if self.require_real_data else 500_000,
                             timestamp=self._parse_market_timestamp(item.get("t")),
                         )
                         quotes[symbol] = quote
                         self.update_realtime_quote(quote)
-            except httpx.HTTPError:
-                pass
+            except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                if self.require_real_data:
+                    raise self._unavailable(
+                        f"Alpaca quotes request failed ({exc.__class__.__name__})"
+                    ) from None
 
         for symbol in missing:
-            quotes.setdefault(symbol, self._demo_quote(symbol))
+            if symbol not in quotes:
+                if self.require_real_data:
+                    raise self._unavailable(f"Alpaca quote missing or invalid for {symbol}")
+                quotes[symbol] = self._demo_quote(symbol)
         return quotes
 
     async def get_quote(self, symbol: str) -> Quote:
@@ -160,7 +207,11 @@ class AlpacaBasicProvider(MarketDataProvider):
         if cached is not None:
             return cached
         quotes = await self.get_quotes_bulk([symbol])
-        return quotes.get(symbol, self._demo_quote(symbol))
+        if symbol in quotes:
+            return quotes[symbol]
+        if self.require_real_data:
+            raise self._unavailable(f"Alpaca quote missing for {symbol}")
+        return self._demo_quote(symbol)
 
     async def get_bars(self, symbol: str, timeframe: str = "1Min", limit: int = 60) -> list[Bar]:
         cached = list(self._realtime_bars.get(symbol, ()))
@@ -194,20 +245,28 @@ class AlpacaBasicProvider(MarketDataProvider):
                 async with httpx.AsyncClient(
                     base_url=self.settings.alpaca_market_data_base_url,
                     timeout=8,
+                    transport=self._transport,
                 ) as client:
+                    params = {
+                        "timeframe": timeframe,
+                        "limit": limit,
+                        "feed": self.settings.nancy_realtime_market_data_feed,
+                    }
+                    if self.require_real_data:
+                        params["sort"] = "desc"
+                        # Include the prior real session across UTC midnight,
+                        # weekends and ordinary exchange holidays. Preserve the
+                        # actual timestamps so stale-data checks still apply.
+                        params["start"] = (datetime.now(tz=UTC) - timedelta(days=7)).isoformat()
                     response = await client.get(
                         f"/v2/stocks/{symbol}/bars",
-                        params={
-                            "timeframe": timeframe,
-                            "limit": limit,
-                            "feed": self.settings.nancy_realtime_market_data_feed,
-                        },
+                        params=params,
                         headers=headers,
                     )
                     response.raise_for_status()
                     payload = response.json().get("bars", [])
                     if payload:
-                        return [
+                        bars = [
                             Bar(
                                 symbol=symbol,
                                 timestamp=self._parse_market_timestamp(item["t"]),
@@ -219,8 +278,17 @@ class AlpacaBasicProvider(MarketDataProvider):
                             )
                             for item in payload
                         ]
-            except httpx.HTTPError:
-                pass
+                        if self.require_real_data:
+                            for bar in bars:
+                                self._validate_bar(bar)
+                        return sorted(bars, key=lambda bar: bar.timestamp)
+            except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                if self.require_real_data:
+                    raise self._unavailable(
+                        f"Alpaca bars request failed ({exc.__class__.__name__})"
+                    ) from None
+        if self.require_real_data:
+            raise self._unavailable(f"Alpaca returned no bars for {symbol}")
         return []
 
     async def entitlement_test(self) -> DataCapability:
@@ -228,13 +296,51 @@ class AlpacaBasicProvider(MarketDataProvider):
 
     def _parse_market_timestamp(self, value: str | None) -> datetime:
         if not value:
+            if self.require_real_data:
+                raise self._unavailable("source timestamp missing")
             return datetime.now(tz=UTC)
-        parsed = datetime.fromisoformat(value)
+        try:
+            parsed = datetime.fromisoformat(value)
+        except (ValueError, TypeError):
+            if self.require_real_data:
+                raise self._unavailable("invalid source timestamp") from None
+            raise
         if parsed.tzinfo is None:
+            if self.require_real_data:
+                raise self._unavailable("source timestamp timezone missing")
             return parsed.replace(tzinfo=UTC)
+        if self.require_real_data:
+            self._validate_timestamp(parsed)
         return parsed
 
+    def _validate_timestamp(self, value: datetime) -> None:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise self._unavailable("source timestamp timezone missing")
+        if value > datetime.now(tz=UTC) + timedelta(seconds=5):
+            raise self._unavailable("source timestamp is in the future")
+
+    def _validate_quote(self, quote: Quote) -> None:
+        self._validate_timestamp(quote.timestamp)
+        if (
+            not all(isfinite(value) and value > 0 for value in (quote.bid, quote.ask, quote.last))
+            or quote.ask < quote.bid
+            or quote.volume < 0
+            or quote.avg_volume < 0
+        ):
+            raise self._unavailable("invalid quote prices or volume")
+
+    def _validate_bar(self, bar: Bar) -> None:
+        self._validate_timestamp(bar.timestamp)
+        if (
+            not all(isfinite(value) and value > 0 for value in (bar.open, bar.high, bar.low, bar.close))
+            or not bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high
+            or bar.volume < 0
+        ):
+            raise self._unavailable("invalid bar OHLC or volume")
+
     def _demo_quote(self, symbol: str) -> Quote:
+        if self.require_real_data:
+            raise self._unavailable("synthetic quotes forbidden")
         base = 100 + (sum(ord(c) for c in symbol) % 250)
         intensity = (sum(ord(c) for c in symbol) % 9) / 10
         last = round(base * (1 + intensity / 20), 2)
@@ -249,6 +355,8 @@ class AlpacaBasicProvider(MarketDataProvider):
         )
 
     def _demo_bars(self, symbol: str, limit: int) -> list[Bar]:
+        if self.require_real_data:
+            raise self._unavailable("synthetic bars forbidden")
         base = self._demo_quote(symbol).last
         now = datetime.now(tz=UTC)
         drift = ((sum(ord(c) for c in symbol) % 11) - 3) / 1000

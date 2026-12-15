@@ -226,8 +226,13 @@ class RealtimeEventBrain:
                 bid=bid,
                 ask=ask,
                 last=round((bid + ask) / 2, 4),
-                volume=previous.volume if previous else 250_000,
-                avg_volume=previous.avg_volume if previous else 500_000,
+                volume=previous.volume if previous else (
+                    0 if self.settings.nancy_require_real_market_data else 250_000
+                ),
+                avg_volume=(
+                    0 if self.settings.nancy_require_real_market_data
+                    else previous.avg_volume if previous else 500_000
+                ),
                 timestamp=timestamp,
             )
             self.market_data.update_realtime_quote(quote)
@@ -313,8 +318,9 @@ class RealtimeEventBrain:
             finally:
                 self.queue.task_done()
 
-    @staticmethod
-    def _parse_timestamp(value: Any) -> datetime:
+    def _parse_timestamp(self, value: Any) -> datetime:
+        if self.settings.nancy_require_real_market_data:
+            return self.market_data._parse_market_timestamp(value)
         if not value:
             return datetime.now(tz=UTC)
         parsed = datetime.fromisoformat(str(value))

@@ -27,3 +27,8 @@ node_modules/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Real market observations stay in runtime artifacts, never Git source.
+paper-artifacts/
+restored-experience/
+*.sqlite3

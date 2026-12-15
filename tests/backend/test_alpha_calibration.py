@@ -1,8 +1,9 @@
+from datetime import timedelta
 from types import SimpleNamespace
 
 from app.config import Settings
-from app.domain.enums import SignalDirection
-from app.domain.schemas import CompositeOpportunity, Quote
+from app.domain.enums import JournalDecision, SignalDirection
+from app.domain.schemas import CompositeOpportunity, Quote, TradeJournalEntry
 from app.services.alpha_brain import AlphaIntelligenceBrain, SetupStats
 from app.services.alpha_calibration import CalibratedAlphaMarketScanner
 
@@ -92,13 +93,49 @@ def test_calibrated_cold_start_rejects_barely_qualified_relative_strength() -> N
     assert scanner.alpha.entries_blocked_by_alpha >= 1
 
 
-def test_calibrated_cold_start_allows_strong_edge_without_raising_risk() -> None:
+def test_calibrated_unproven_setup_cannot_assume_learned_reward() -> None:
     scanner = scanner_with_feature(relative_5m=0.003, relative_15m=0.006)
     candidate = opportunity(score=88, execution_score=90, confirmations=4)
+
+    # A qualifying score is insufficient when the conservative cold-start payoff
+    # leaves net expected value below the existing threshold.
+    assert scanner._profit_quality_pass(candidate) is False
+    assessment = scanner.alpha.last_assessments["NVDA"]
+    assert assessment.reason == "calibrated net expected value below threshold"
+    assert assessment.expected_value_r < scanner.settings.nancy_alpha_calibrated_min_expected_value_r
+    assert candidate.stop == 98.0
+
+
+def test_calibrated_executed_evidence_allows_strong_edge_without_raising_risk() -> None:
+    scanner = scanner_with_feature(relative_5m=0.003, relative_15m=0.006)
+    candidate = opportunity(score=88, execution_score=90, confirmations=4)
+    fingerprint = scanner.alpha.assess(candidate).fingerprint
+    # The positive case needs completed past fills, rather than silently assuming
+    # the full learned payoff for an unproven setup.
+    for index in range(3):
+        scanner.alpha.record_trade(
+            TradeJournalEntry(
+                id=f"completed-positive-{index}",
+                timestamp=candidate.quote.timestamp - timedelta(days=1, minutes=index),
+                ticker=candidate.symbol,
+                side="long",
+                setup_type=candidate.strategy,
+                decision=JournalDecision.EXITED,
+                entry_proposal={"price": 100.0},
+                actual_fill={"price": 100.0, "qty": 10},
+                quantity=10,
+                stop=98.0,
+                risk_amount=20.0,
+                realized_pnl=20.0,
+                holding_time_seconds=900,
+                scanner_context={"alpha": {"fingerprint": fingerprint}},
+            )
+        )
 
     assert scanner._profit_quality_pass(candidate) is True
     assessment = scanner.alpha.last_assessments["NVDA"]
     assert assessment.allowed is True
+    assert assessment.setup_sample_size == 3
     assert assessment.win_probability >= scanner.settings.nancy_alpha_calibrated_min_win_probability
     assert assessment.expected_value_r >= scanner.settings.nancy_alpha_calibrated_min_expected_value_r
     assert candidate.stop == 98.0

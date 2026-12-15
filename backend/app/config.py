@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     nancy_redis_url: str = "redis://localhost:6379/0"
     nancy_trading_mode: Literal["paper", "live"] = "paper"
     nancy_market_data_mode: Literal["basic", "full_market"] = "basic"
+    nancy_require_real_market_data: bool = False
     nancy_replay_historical_source: Literal["demo", "alpaca"] = "demo"
     nancy_replay_alpaca_feed: Literal["iex", "sip"] = "iex"
     nancy_replay_modeled_spread_bps: float = 10.0
